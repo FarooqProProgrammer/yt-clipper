@@ -112,6 +112,16 @@ def enqueue_storyboard(project_id: str, payload: StoryboardJobCreate) -> dict:
     return create_job(project_id, "storyboard", payload.prompt.strip())
 
 
+def _project_media_file(project: dict) -> Path:
+    """Resolve the project's media under MEDIA_ROOT; reject traversal and absolute paths (mediaPath is client-settable)."""
+    name = (project.get("mediaUrl") or "").replace("/media/", "", 1)
+    root = MEDIA_ROOT.resolve()
+    path = (root / name).resolve()
+    if not name or path == root or not path.is_relative_to(root):
+        raise MediaError("Project media path is invalid")
+    return path
+
+
 def _render_duration_limit(project: dict) -> float:
     duration = float(project.get("durationSec") or 0)
     return duration if duration > 0 else math.inf
@@ -122,6 +132,10 @@ def enqueue_render(project_id: str) -> dict:
     project = get_project(project_id)
     if not project.get("mediaUrl"):
         raise HTTPException(422, detail="Project has no media to render")
+    try:
+        _project_media_file(project)
+    except MediaError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
     timeline = project.get("timeline") or {}
     try:
         normalize_segments(timeline.get("segments") or [], _render_duration_limit(project))
@@ -148,8 +162,7 @@ def import_youtube(payload: YoutubeImportCreate) -> dict:
 
 def _run_storyboard(job: dict) -> None:
     project = get_project(job["projectId"])
-    media_name = (project.get("mediaUrl") or "").replace("/media/", "", 1)
-    source = MEDIA_ROOT / media_name
+    source = _project_media_file(project)
     if not source.is_file():
         raise MediaError("Project media file is missing")
     _set_job(job["id"], status="running", progress=10)
@@ -248,9 +261,8 @@ def _run_youtube_import(job: dict) -> None:
 
 def _run_render(job: dict) -> None:
     project = get_project(job["projectId"])
-    media_name = (project.get("mediaUrl") or "").replace("/media/", "", 1)
-    source = MEDIA_ROOT / media_name
-    if not media_name or not source.is_file():
+    source = _project_media_file(project)
+    if not source.is_file():
         raise MediaError("Project media file is missing")
     _set_job(job["id"], status="running", progress=5)
     duration, has_audio = probe_video(source)
@@ -292,16 +304,20 @@ def process_job(job_id: str) -> None:
         if isinstance(exc, HTTPException) and isinstance(exc.detail, dict):
             message = str(exc.detail.get("message") or exc.detail)
         _set_job(job_id, status="failed", error=message[:800])
-        try:
-            update_project(job["projectId"], ProjectUpdate(status="ready"))
-        except Exception:
-            pass
+        _reset_project_status(job)
     except Exception as exc:  # noqa: BLE001 - worker must never die on one job
         _set_job(job_id, status="failed", error=f"Unexpected job failure: {exc}"[:800])
-        try:
-            update_project(job["projectId"], ProjectUpdate(status="ready"))
-        except Exception:
-            pass
+        _reset_project_status(job)
+
+
+def _reset_project_status(job: dict) -> None:
+    # Renders never set the project to "processing"; resetting here could clobber a running storyboard.
+    if job["type"] == "render":
+        return
+    try:
+        update_project(job["projectId"], ProjectUpdate(status="ready"))
+    except Exception:
+        pass
 
 
 def ensure_worker() -> None:

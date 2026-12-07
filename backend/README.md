@@ -34,7 +34,7 @@ Poll a job with `GET /api/jobs/{jobId}` or list a project's jobs with `GET /api/
 
 ## Rendering to MP4
 
-`POST /api/projects/{projectId}/render` (no body) queues a `render` job for the project's saved timeline and returns the job (`type: "render"`, `status: "queued"`). It returns 422 `Project has no media to render` when the project has no media and 422 `Timeline has no segments to render` when the timeline has no usable segments. Rendering does not change the project status, so editing remains possible during export.
+`POST /api/projects/{projectId}/render` (no body) queues a `render` job for the project's saved timeline and returns HTTP 200 with the job body (`type: "render"`, `status: "queued"`). It returns 422 `Project has no media to render` when the project has no media, 422 `Project media path is invalid` when the media path points outside `backend/media`, and 422 `Timeline has no segments to render` when the timeline has no usable segments. Rendering does not change the project status, so editing remains possible during export.
 
 The worker renders with FFmpeg (1920×1080, 1080×1920, 1080×1080 or 1080×1350 by aspect ratio; H.264 + AAC, 30 fps, captions burned in). Progress runs 5 → 10–95 → 100. On completion, `result` is `{ "outputUrl": "/media/<projectId>/renders/<jobId>.mp4", "durationSec": 12.4, "aspectRatio": "9:16", "warnings": [] }`. The file is written to `backend/media/<projectId>/renders/<jobId>.mp4` (built in a temp folder beside it, then renamed, so the public URL never serves a partial file). Image overlays are not rendered yet; when the timeline has any, `warnings` contains `"overlays_skipped"`. FFmpeg errors mark the job `failed` with the error message.
 

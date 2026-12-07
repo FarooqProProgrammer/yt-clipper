@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 import jobs
@@ -107,10 +108,66 @@ def test_render_job_reports_overlay_warning(monkeypatch, tmp_path):
     assert progress[1:] == [10, 52, 95]  # one DB write per distinct integer value
 
 
+def _forbid_update_project(monkeypatch):
+    # Record rather than raise: process_job swallows exceptions from the status reset.
+    updates = []
+    monkeypatch.setattr(jobs, "update_project", lambda *a, **k: updates.append((a, k)))
+    return updates
+
+
 def test_render_error_marks_job_failed(monkeypatch, tmp_path):
     def failing_render(*args, **kwargs):
         raise RenderError("boom")
 
     calls = _setup_run(monkeypatch, tmp_path, failing_render)
+    updates = _forbid_update_project(monkeypatch)
     jobs.process_job(JOB_ID)
     assert calls[-1] == (JOB_ID, {"status": "failed", "error": "boom"})
+    assert updates == []
+
+
+def test_unexpected_render_error_does_not_reset_project_status(monkeypatch, tmp_path):
+    def crashing_render(*args, **kwargs):
+        raise ValueError("kaboom")
+
+    calls = _setup_run(monkeypatch, tmp_path, crashing_render)
+    updates = _forbid_update_project(monkeypatch)
+    jobs.process_job(JOB_ID)
+    assert calls[-1] == (JOB_ID, {"status": "failed", "error": "Unexpected job failure: kaboom"})
+    assert updates == []
+
+
+@pytest.mark.parametrize("media_url", [
+    "/media/../../outside.mp4",
+    "/media/C:/elsewhere/x.mp4",
+    "/media/D:/elsewhere/x.mp4",
+])
+def test_render_route_rejects_media_outside_media_root(monkeypatch, media_url):
+    monkeypatch.setattr(jobs, "get_project", lambda pid: _project(media_url=media_url))
+    monkeypatch.setattr(jobs, "create_job", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no job")))
+    response = TestClient(app).post(f"/api/projects/{PID}/render")
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Project media path is invalid"
+
+
+def test_run_render_rejects_media_outside_media_root(monkeypatch, tmp_path):
+    def must_not_render(*args, **kwargs):
+        raise AssertionError("must not render")
+
+    calls = _setup_run(monkeypatch, tmp_path, must_not_render)
+    outside = tmp_path.parent / "outside.mp4"
+    outside.write_bytes(b"fake")
+    monkeypatch.setattr(jobs, "get_project", lambda pid: _project(media_url="/media/../outside.mp4"))
+    updates = _forbid_update_project(monkeypatch)
+    jobs.process_job(JOB_ID)
+    assert calls[-1] == (JOB_ID, {"status": "failed", "error": "Project media path is invalid"})
+    assert updates == []
+
+
+def test_storyboard_rejects_media_outside_media_root(monkeypatch, tmp_path):
+    outside = tmp_path.parent / "outside.mp4"
+    outside.write_bytes(b"fake")
+    monkeypatch.setattr(jobs, "MEDIA_ROOT", tmp_path)
+    monkeypatch.setattr(jobs, "get_project", lambda pid: _project(media_url="/media/../outside.mp4"))
+    with pytest.raises(jobs.MediaError, match="Project media path is invalid"):
+        jobs._run_storyboard({"id": JOB_ID, "projectId": PID, "prompt": "x"})
