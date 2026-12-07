@@ -1,5 +1,7 @@
 import os
 import secrets
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -8,7 +10,7 @@ pytestmark = pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"), reason="need
 
 import jobs as jobs_module  # noqa: E402
 from db import connect  # noqa: E402
-from job_queue import claim_next_job, recover_stale_jobs  # noqa: E402
+from job_queue import claim_next_job, recover_stale_jobs, release_worker_jobs, run_worker, start_heartbeat  # noqa: E402
 from jobs import create_job  # noqa: E402
 
 
@@ -31,16 +33,16 @@ def project_id(monkeypatch):
             cursor.execute("DELETE FROM projects WHERE id = %s", (pid,))
 
 
-def insert_job(project_id, status="queued", attempts=0, locked_age_sec=None):
+def insert_job(project_id, status="queued", attempts=0, locked_age_sec=None, worker_id=None):
     job_id = f"job_{secrets.token_hex(8)}"
     with connect() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
-                "INSERT INTO jobs (id, project_id, type, status, attempts, locked_at, created_at, updated_at) "
+                "INSERT INTO jobs (id, project_id, type, status, attempts, locked_at, worker_id, created_at, updated_at) "
                 "VALUES (%s, %s, 'storyboard', %s, %s, "
                 "CASE WHEN %s::int IS NULL THEN NULL ELSE NOW() - make_interval(secs => %s::int) END, "
-                "clock_timestamp(), NOW())",
-                (job_id, project_id, status, attempts, locked_age_sec, locked_age_sec),
+                "%s, clock_timestamp(), NOW())",
+                (job_id, project_id, status, attempts, locked_age_sec, locked_age_sec, worker_id),
             )
     return job_id
 
@@ -108,6 +110,45 @@ def test_running_job_without_lock_is_recovered(project_id):
     assert fetch(job)["locked_at"] is None
     assert recover_stale_jobs(900) == 1
     assert fetch(job)["status"] == "queued"
+
+
+def test_heartbeat_refreshes_locked_at(project_id):
+    mine = insert_job(project_id, status="running", attempts=1, locked_age_sec=1000, worker_id="w1")
+    theirs = insert_job(project_id, status="running", attempts=1, locked_age_sec=1000, worker_id="w2")
+    before_mine, before_theirs = fetch(mine)["locked_at"], fetch(theirs)["locked_at"]
+    stop, thread = start_heartbeat(mine, "w1", interval=0.05)
+    time.sleep(0.3)
+    stop.set()
+    thread.join(timeout=2)
+    assert not thread.is_alive()
+    assert fetch(mine)["locked_at"] > before_mine
+    assert fetch(theirs)["locked_at"] == before_theirs
+    assert recover_stale_jobs(900) == 1  # only the other worker's job is still stale
+    assert fetch(mine)["status"] == "running"
+
+
+def test_release_worker_jobs_requeues_running(project_id):
+    mine = insert_job(project_id, status="running", attempts=1, locked_age_sec=5, worker_id="w1")
+    mine_done = insert_job(project_id, status="completed", attempts=1, locked_age_sec=5, worker_id="w1")
+    theirs = insert_job(project_id, status="running", attempts=1, locked_age_sec=5, worker_id="w2")
+    assert release_worker_jobs("w1") == 1
+    row = fetch(mine)
+    assert row["status"] == "queued" and row["locked_at"] is None
+    assert fetch(mine_done)["status"] == "completed"
+    assert fetch(theirs)["status"] == "running"
+
+
+def test_run_worker_releases_job_on_keyboard_interrupt(project_id, monkeypatch):
+    job = insert_job(project_id)
+
+    def interrupted(_job_id):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(jobs_module, "process_job", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run_worker(threading.Event(), poll_interval=0.01, worker_id="w1")
+    row = fetch(job)
+    assert row["status"] == "queued" and row["locked_at"] is None and row["attempts"] == 1
 
 
 def test_create_job_persists_queued_without_memory_queue(project_id):

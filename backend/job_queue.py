@@ -13,6 +13,7 @@ from db import connect
 MAX_ATTEMPTS = 3
 STALE_AFTER_SEC = 900
 RECOVER_INTERVAL_SEC = 60.0
+HEARTBEAT_SEC = 60
 
 log = logging.getLogger("clipcraft.worker")
 
@@ -69,11 +70,74 @@ def recover_stale_jobs(stale_after_sec: int = STALE_AFTER_SEC) -> int:
     return requeued + len(failed_rows)
 
 
-def run_worker(stop: threading.Event, poll_interval: float = 1.0, worker_id: str | None = None) -> None:
-    """Claim and process jobs until `stop` is set. Never dies on a single error."""
+def heartbeat(job_id: str, worker_id: str) -> bool:
+    """Refresh the lock on a job this worker still owns. Returns True if refreshed."""
+    with connect() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE jobs SET locked_at = NOW() WHERE id = %s AND worker_id = %s AND status = 'running'",
+                (job_id, worker_id),
+            )
+            return bool(cursor.rowcount)
+
+
+def _heartbeat_loop(job_id: str, worker_id: str, stop: threading.Event, interval: float) -> None:
+    while not stop.wait(interval):
+        try:
+            heartbeat(job_id, worker_id)
+        except Exception:  # noqa: BLE001 - a missed heartbeat must never crash the worker
+            log.exception("worker %s failed to heartbeat %s", worker_id, job_id)
+
+
+def start_heartbeat(job_id: str, worker_id: str, interval: float = HEARTBEAT_SEC) -> tuple[threading.Event, threading.Thread]:
+    """Keep `locked_at` fresh while a job runs. Set the returned event to stop."""
+    stop = threading.Event()
+    thread = threading.Thread(
+        target=_heartbeat_loop, args=(job_id, worker_id, stop, interval),
+        name=f"clipcraft-heartbeat-{job_id}", daemon=True,
+    )
+    thread.start()
+    return stop, thread
+
+
+def release_worker_jobs(worker_id: str) -> int:
+    """Requeue every job this worker is running (used on shutdown/interrupt)."""
+    with connect() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE jobs SET status = 'queued', locked_at = NULL, worker_id = NULL, updated_at = NOW() "
+                "WHERE worker_id = %s AND status = 'running'",
+                (worker_id,),
+            )
+            return cursor.rowcount or 0
+
+
+def run_worker(
+    stop: threading.Event,
+    poll_interval: float = 1.0,
+    worker_id: str | None = None,
+    heartbeat_interval: float = HEARTBEAT_SEC,
+) -> None:
+    """Claim and process jobs until `stop` is set. Never dies on a single error.
+
+    On KeyboardInterrupt the jobs this worker holds are requeued, then the interrupt is re-raised.
+    """
+    worker_id = worker_id or default_worker_id()
+    try:
+        _worker_loop(stop, poll_interval, worker_id, heartbeat_interval)
+    except KeyboardInterrupt:
+        try:
+            released = release_worker_jobs(worker_id)
+            if released:
+                log.info("worker %s released %d job(s) on interrupt", worker_id, released)
+        except Exception:  # noqa: BLE001 - stale recovery is the fallback
+            log.exception("worker %s failed to release jobs on interrupt", worker_id)
+        raise
+
+
+def _worker_loop(stop: threading.Event, poll_interval: float, worker_id: str, heartbeat_interval: float) -> None:
     import jobs  # local import: jobs imports this module for ensure_worker
 
-    worker_id = worker_id or default_worker_id()
     last_recover = float("-inf")
     while not stop.is_set():
         try:
@@ -89,9 +153,13 @@ def run_worker(stop: threading.Event, poll_interval: float = 1.0, worker_id: str
             stop.wait(poll_interval)
             continue
         if job_id:
+            beat_stop, beat_thread = start_heartbeat(job_id, worker_id, heartbeat_interval)
             try:
                 jobs.process_job(job_id)
             except Exception:  # noqa: BLE001 - stale recovery will handle the job
                 log.exception("worker %s crashed processing %s", worker_id, job_id)
+            finally:
+                beat_stop.set()
+                beat_thread.join(timeout=5)
         else:
             stop.wait(poll_interval)
