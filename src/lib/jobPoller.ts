@@ -17,6 +17,7 @@ export function pollJob(
     if (stopped) return
     try {
       const job = await fetchJob(jobId)
+      if (stopped) return // stop() was called while the request was in flight
       onUpdate(job)
       if (['completed', 'failed'].includes(job.status)) return
       if (Date.now() - started > timeoutMs) return
