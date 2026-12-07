@@ -41,6 +41,40 @@ def test_invalid_storyboards_are_rejected(change):
         validate_storyboard(data, 10)
 
 
+def test_base_url_defaults_to_openai_and_honours_env(monkeypatch):
+    import storyboard
+
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    assert storyboard.openai_base_url() == "https://api.openai.com/v1"
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:3425/v1/")
+    assert storyboard.openai_base_url() == "http://127.0.0.1:3425/v1"
+
+
+def test_storyboard_continues_without_transcript_when_transcription_fails(monkeypatch, tmp_path):
+    import json
+
+    import storyboard
+
+    sent = {}
+    monkeypatch.setattr(storyboard, "extract_frames", lambda *_: [])
+    monkeypatch.setattr(storyboard, "extract_audio", lambda *_: None)
+
+    def fail_transcription(*_):
+        raise storyboard.AIError("AI service request failed")
+
+    def fake_post(endpoint, key, **kwargs):
+        sent["endpoint"] = endpoint
+        sent["text"] = kwargs["json"]["messages"][1]["content"][0]["text"]
+        return {"choices": [{"message": {"content": json.dumps(sample())}}]}
+
+    monkeypatch.setattr(storyboard, "transcribe_audio", fail_transcription)
+    monkeypatch.setattr(storyboard, "_post_openai", fake_post)
+    result = storyboard.create_storyboard(tmp_path / "v.mp4", tmp_path, "cut it", 10, True, "k", "m")
+    assert result["aspectRatio"] == "9:16"
+    assert sent["endpoint"] == "chat/completions"
+    assert sent["text"].endswith("Audio transcript (may be empty or truncated): ")
+
+
 def test_missing_key_returns_configuration_error(monkeypatch):
     from fastapi.testclient import TestClient
     from main import app

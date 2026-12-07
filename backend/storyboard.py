@@ -2,6 +2,7 @@
 
 import base64
 import json
+import logging
 import math
 import os
 import subprocess
@@ -9,11 +10,18 @@ from pathlib import Path
 
 import httpx
 
+logger = logging.getLogger(__name__)
+
 MAX_DURATION = 30 * 60
 MAX_UPLOAD_BYTES = 300 * 1024 * 1024
 MAX_AUDIO_BYTES = 24 * 1024 * 1024
 ASPECT_RATIOS = {"16:9", "9:16", "1:1", "4:5"}
-OPENAI_URL = "https://api.openai.com/v1"
+DEFAULT_OPENAI_URL = "https://api.openai.com/v1"
+
+
+def openai_base_url() -> str:
+    """OpenAI-compatible endpoint; set OPENAI_BASE_URL to use a local or proxy gateway."""
+    return (os.getenv("OPENAI_BASE_URL") or DEFAULT_OPENAI_URL).rstrip("/")
 
 
 class MediaError(Exception):
@@ -114,7 +122,7 @@ def validate_storyboard(data: object, duration: float) -> dict:
 def _post_openai(endpoint: str, key: str, **kwargs) -> dict:
     try:
         with httpx.Client(timeout=httpx.Timeout(180.0, connect=15.0)) as client:
-            response = client.post(f"{OPENAI_URL}/{endpoint}", headers={"Authorization": f"Bearer {key}"}, **kwargs)
+            response = client.post(f"{openai_base_url()}/{endpoint}", headers={"Authorization": f"Bearer {key}"}, **kwargs)
             response.raise_for_status()
             return response.json()
     except (httpx.HTTPError, ValueError) as exc:
@@ -137,7 +145,12 @@ def create_storyboard(path: Path, directory: Path, prompt: str, duration: float,
     if has_audio:
         audio = directory / "audio.mp3"
         extract_audio(path, audio)
-        transcript = transcribe_audio(audio, key)
+        try:
+            transcript = transcribe_audio(audio, key)
+        except AIError:
+            # Some OpenAI-compatible gateways have no audio endpoint; frames alone still give a usable storyboard.
+            logger.warning("Transcription unavailable at %s; continuing without transcript", openai_base_url())
+            transcript = ""
     content: list[dict] = [{"type": "text", "text": (
         f"User's edit request: {prompt}\nSource duration: {duration:.3f} seconds. "
         f"Sample frames below are at these source timestamps: "
