@@ -58,6 +58,9 @@ model Job {
   prompt      String   @default("")
   error       String?
   resultJson  String?  @map("result_json")
+  attempts    Int      @default(0)
+  lockedAt    DateTime? @map("locked_at")
+  workerId    String?  @map("worker_id")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
   project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)

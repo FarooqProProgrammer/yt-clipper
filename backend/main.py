@@ -53,7 +53,9 @@ app.mount("/media", StaticFiles(directory=str(MEDIA_ROOT)), name="media")
 
 @app.on_event("startup")
 def _startup() -> None:
-    ensure_worker()
+    # CLIPCRAFT_EMBEDDED_WORKER=0 means jobs are processed by a separate `python worker.py`.
+    if os.getenv("CLIPCRAFT_EMBEDDED_WORKER", "1") != "0":
+        ensure_worker()
 
 
 @app.get("/api/health")

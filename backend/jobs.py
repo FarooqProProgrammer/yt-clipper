@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import queue
 import secrets
 import shutil
 import subprocess
@@ -15,6 +14,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from db import connect
+from job_queue import run_worker
 from projects import ProjectCreate, ProjectUpdate, create_project, get_project, replace_clips, update_project
 from settings import resolve_settings
 from storyboard import AIError, MediaError, create_storyboard, probe_video
@@ -22,7 +22,6 @@ from storyboard import AIError, MediaError, create_storyboard, probe_video
 MEDIA_ROOT = Path(__file__).resolve().parent / "media"
 MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
 
-_job_queue: queue.Queue[str] = queue.Queue()
 _worker_started = False
 _worker_lock = threading.Lock()
 
@@ -90,11 +89,6 @@ def _set_job(job_id: str, *, status: str | None = None, progress: int | None = N
             )
 
 
-def _enqueue(job_id: str) -> None:
-    ensure_worker()
-    _job_queue.put(job_id)
-
-
 def create_job(project_id: str, job_type: str, prompt: str = "", initial_result: dict | None = None) -> dict:
     get_project(project_id)
     job_id = f"job_{secrets.token_urlsafe(10)}"
@@ -105,7 +99,6 @@ def create_job(project_id: str, job_type: str, prompt: str = "", initial_result:
                 "VALUES (%s, %s, %s, 'queued', 0, %s, %s, NOW(), NOW())",
                 (job_id, project_id, job_type, prompt, json.dumps(initial_result) if initial_result else None),
             )
-    _enqueue(job_id)
     return get_job(job_id)
 
 
@@ -233,7 +226,7 @@ def _run_youtube_import(job: dict) -> None:
         create_job(job["projectId"], "storyboard", str(follow_prompt or "Create a concise highlight storyboard"))
 
 
-def _process(job_id: str) -> None:
+def process_job(job_id: str) -> None:
     job = get_job(job_id)
     try:
         if job["type"] == "storyboard":
@@ -259,20 +252,12 @@ def _process(job_id: str) -> None:
             pass
 
 
-def _worker_loop() -> None:
-    while True:
-        job_id = _job_queue.get()
-        try:
-            _process(job_id)
-        finally:
-            _job_queue.task_done()
-
-
 def ensure_worker() -> None:
+    """Start the in-process worker thread (polls the durable Postgres queue)."""
     global _worker_started
     with _worker_lock:
         if _worker_started:
             return
-        thread = threading.Thread(target=_worker_loop, name="clipcraft-jobs", daemon=True)
+        thread = threading.Thread(target=run_worker, args=(threading.Event(),), name="clipcraft-jobs", daemon=True)
         thread.start()
         _worker_started = True
