@@ -31,6 +31,8 @@ from asset_catalog import (
 )
 from projects import ProjectCreate, ProjectUpdate, create_project, get_project, list_projects, update_project
 from settings import SettingsUpdate, public_settings, resolve_settings, save_settings
+import social
+from social import ConnectionComplete, ConnectionCreate, SocialSettingsUpdate
 from storyboard import AIError, MAX_UPLOAD_BYTES, MediaError, create_storyboard, probe_video
 
 app = FastAPI(title="Clipcraft API")
@@ -39,7 +41,7 @@ app.add_middleware(
     allow_origins=[origin.strip() for origin in os.getenv(
         "STORYBOARD_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
     ).split(",") if origin.strip()],
-    allow_methods=["GET", "PUT", "POST", "OPTIONS"],
+    allow_methods=["GET", "PUT", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -96,6 +98,41 @@ def get_ai_settings() -> dict:
 @app.put("/api/ai-settings")
 def put_ai_settings(update: SettingsUpdate) -> dict:
     return save_settings(update)
+
+
+@app.get("/api/social/settings")
+def get_social_settings() -> dict:
+    return social.public_settings()
+
+
+@app.put("/api/social/settings")
+def put_social_settings(update: SocialSettingsUpdate) -> dict:
+    return social.save_settings(update)
+
+
+@app.get("/api/social/accounts")
+def api_social_accounts() -> list[dict]:
+    return social.list_accounts()
+
+
+@app.delete("/api/social/accounts/{account_id}")
+def api_delete_social_account(account_id: str) -> dict:
+    return social.delete_account(account_id)
+
+
+@app.post("/api/social/connections")
+def api_create_social_connection(payload: ConnectionCreate) -> dict:
+    return social.create_connection(payload)
+
+
+@app.get("/api/social/connections/{connection_id}")
+def api_get_social_connection(connection_id: str) -> dict:
+    return social.get_connection(connection_id)
+
+
+@app.post("/api/social/connections/{connection_id}/complete")
+def api_complete_social_connection(connection_id: str, payload: ConnectionComplete) -> dict:
+    return social.complete_connection(connection_id, payload)
 
 
 @app.get("/api/projects")

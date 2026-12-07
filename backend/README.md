@@ -42,6 +42,26 @@ Upgrading from the old in-memory worker: jobs it left `queued` (or `running`) in
 
 The worker renders with FFmpeg (1920×1080, 1080×1920, 1080×1080 or 1080×1350 by aspect ratio; H.264 + AAC, 30 fps, captions burned in). Progress runs 5 → 10–95 → 100. On completion, `result` is `{ "outputUrl": "/media/<projectId>/renders/<jobId>.mp4", "durationSec": 12.4, "aspectRatio": "9:16", "warnings": [] }`. The file is written to `backend/media/<projectId>/renders/<jobId>.mp4` (built in a temp folder beside it, then renamed, so the public URL never serves a partial file). Image overlays are not rendered yet; when the timeline has any, `warnings` contains `"overlays_skipped"`. FFmpeg errors mark the job `failed` with the error message.
 
+## Social accounts (Zernio)
+
+Clipcraft connects social accounts through [Zernio](https://zernio.com) (API v2). Environment variables:
+
+- `ZERNIO_API_KEY`: fallback key used when no key is saved in Settings.
+- `ZERNIO_BASE_URL`: API base URL, default `https://api.zernio.com/v2`.
+- `CLIPCRAFT_APP_URL`: where the browser returns after a platform's OAuth screen, default `http://localhost:5173/`. Connections are created with `redirectUrl` = this URL plus `?social=return`.
+
+A saved key is encrypted with `AI_CONFIG_ENCRYPTION_KEY` and stored with the Zernio profile id in `social_configuration` (id `default`); saving needs `DATABASE_URL`. The key is never returned, logged or included in error messages.
+
+- `GET /api/social/settings` → `{ "hasApiKey": true, "profileId": "..." }` (`profileId` is `null` until a key is saved).
+- `PUT /api/social/settings` with `{ "apiKey": "..." }` checks the key by listing Zernio profiles and keeps the default profile (else the first; else it creates a profile named `Clipcraft`), then stores the key and profile id. `{ "apiKey": null }` clears both. Returns the same shape as `GET`.
+- `GET /api/social/accounts` → `[{ "id", "platform", "username", "displayName", "profilePicture", "status" }]` for the profile.
+- `POST /api/social/connections` with `{ "platform": "tiktok" }` (one of `tiktok`, `youtube`, `instagram`, `facebook`, `linkedin`, `twitter`, `threads`; anything else is 422) → `{ "id", "status", "authUrl", "options" }`. Open `authUrl` in the browser.
+- `GET /api/social/connections/{id}` → `{ "id", "status", "options", "error", "accountIds" }`.
+- `POST /api/social/connections/{id}/complete` with `{ "optionIds": ["..."] }` (pages or organisations to connect) → the same shape.
+- `DELETE /api/social/accounts/{id}` disconnects an account → `{ "ok": true }`.
+
+Errors: with no key saved or in `ZERNIO_API_KEY`, account and connection routes return 503 `{ "code": "social_not_configured", "message": "Add a Zernio API key in Settings" }`. A key Zernio rejects (HTTP 401/403) returns 400 `{ "code": "zernio_auth", "message": "Zernio rejected the API key" }`; any other Zernio error returns 502 with Zernio's `code` and `message`.
+
 ## Request and response
 
 `POST http://localhost:8000/api/storyboard` with multipart fields `video` (MP4, MOV, WebM, MKV or AVI) and `prompt` (1–2000 characters). Example:

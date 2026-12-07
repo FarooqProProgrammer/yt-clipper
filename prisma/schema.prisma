@@ -29,6 +29,7 @@ model Project {
   updatedAt    DateTime @updatedAt @map("updated_at")
   clips        Clip[]
   jobs         Job[]
+  socialPosts  SocialPost[]
 
   @@map("projects")
 }
@@ -68,4 +69,33 @@ model Job {
   @@index([projectId])
   @@index([status])
   @@map("jobs")
+}
+
+model SocialConfiguration {
+  id              String   @id @default("default")
+  encryptedApiKey String?  @map("encrypted_api_key")
+  profileId       String?  @map("profile_id")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@map("social_configuration")
+}
+
+model SocialPost {
+  id               String    @id @default(cuid())
+  projectId        String    @map("project_id")
+  jobId            String    @map("job_id")
+  renderJobId      String    @map("render_job_id")
+  zernioPostId     String?   @map("zernio_post_id")
+  status           String    @default("pending")
+  destinationsJson String    @default("[]") @map("destinations_json")
+  content          String    @default("")
+  scheduledFor     DateTime? @map("scheduled_for")
+  error            String?
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+  project          Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@map("social_posts")
 }
