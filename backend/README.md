@@ -32,6 +32,10 @@ python worker.py
 
 Poll a job with `GET /api/jobs/{jobId}` or list a project's jobs with `GET /api/projects/{projectId}/jobs`.
 
+The embedded worker processes one job at a time (start extra `python worker.py` processes for parallelism); it is not started when `DATABASE_URL` is unset, and it backs off (up to 60 s) while the database is unreachable.
+
+Upgrading from the old in-memory worker: jobs it left `queued` (or `running`) in the table are picked up and run on the first start after the upgrade.
+
 ## Rendering to MP4
 
 `POST /api/projects/{projectId}/render` (no body) queues a `render` job for the project's saved timeline and returns HTTP 200 with the job body (`type: "render"`, `status: "queued"`). It returns 422 `Project has no media to render` when the project has no media, 422 `Project media path is invalid` when the media path points outside `backend/media`, and 422 `Timeline has no segments to render` when the timeline has no usable segments. Rendering does not change the project status, so editing remains possible during export.
