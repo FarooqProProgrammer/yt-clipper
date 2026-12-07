@@ -195,4 +195,100 @@ def test_errors_never_include_api_key(tmp_path):
             assert KEY not in repr(err)
             # No chained httpx exception (whose text may carry request details) travels with the error.
             assert err.__cause__ is None
-            assert err.__context__ is None or err.__suppress_context__
+            assert err.__context__ is None
+
+
+def test_non_json_success_has_no_context():
+    client, _ = make_client(lambda r: httpx.Response(200, text="<html>"))
+    with pytest.raises(ZernioError) as info:
+        client.get_post("p1")
+    assert info.value.code == "invalid_response"
+    assert info.value.__context__ is None
+
+
+def test_upload_closes_file_when_put_fails(tmp_path, monkeypatch):
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"y" * (3 * 1024 * 1024))
+    opened = []
+    real_open = type(video).open
+
+    def tracking_open(self, *args, **kwargs):
+        handle = real_open(self, *args, **kwargs)
+        opened.append(handle)
+        return handle
+
+    monkeypatch.setattr(type(video), "open", tracking_open)
+    kept_streams = []
+
+    def handler(request):
+        if request.method == "PUT":
+            stream = iter(request.stream)
+            kept_streams.append(stream)  # keep the half-read body alive, as a traceback would
+            next(stream)
+            raise httpx.WriteError("storage went away", request=request)
+        if request.url.path == "/v2/media/uploads":
+            return httpx.Response(201, json={"id": "u1", "uploadUrl": "https://storage.test/put/u1"})
+        return httpx.Response(200, json={"id": "u1", "url": "https://media.test/final.mp4"})
+
+    client = ZernioClient(KEY, base_url=BASE, transport=httpx.MockTransport(handler))
+    with pytest.raises(ZernioError) as info:
+        client.upload_media(video)
+    assert info.value.code == "network_error"
+    assert opened and all(handle.closed for handle in opened)
+
+
+@pytest.mark.parametrize("responses", [
+    {"create": {"id": "u1"}, "complete": {"url": "https://m/x.mp4"}},                       # no uploadUrl
+    {"create": {"uploadUrl": "https://storage.test/put"}, "complete": {"url": "https://m"}},  # no id
+    {"create": {"id": "u1", "uploadUrl": "https://storage.test/put"}, "complete": {"id": "u1"}},  # no url
+    {"create": ["not", "a", "dict"], "complete": {"url": "https://m"}},
+])
+def test_upload_unexpected_shape_is_invalid_response(tmp_path, responses):
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"1")
+
+    def handler(request):
+        if request.method == "PUT":
+            return httpx.Response(200)
+        if request.url.path == "/v2/media/uploads":
+            return httpx.Response(201, json=responses["create"])
+        return httpx.Response(200, json=responses["complete"])
+
+    client, _ = make_client(handler)
+    with pytest.raises(ZernioError) as info:
+        client.upload_media(video)
+    assert info.value.code == "invalid_response"
+
+
+@pytest.mark.parametrize("payload", [["a"], {"data": "nope"}, "text"])
+def test_list_unexpected_page_is_invalid_response(payload):
+    client, _ = make_client(lambda r: httpx.Response(200, json=payload))
+    with pytest.raises(ZernioError) as info:
+        client.list_profiles()
+    assert info.value.code == "invalid_response"
+
+
+@pytest.mark.parametrize("call", ["create_post", "get_post"])
+def test_post_calls_require_object(call):
+    client, _ = make_client(lambda r: httpx.Response(200, json=["x"]))
+    with pytest.raises(ZernioError) as info:
+        client.create_post({}, idempotency_key="j") if call == "create_post" else client.get_post("p1")
+    assert info.value.code == "invalid_response"
+
+
+def test_list_stops_when_cursor_repeats():
+    client, calls = make_client(lambda r: httpx.Response(
+        200, json={"data": [{"id": "x"}], "pagination": {"nextCursor": "same", "hasMore": True}}))
+    assert [a["id"] for a in client.list_profiles()] == ["x", "x"]
+    assert len(calls) == 2
+
+
+def test_path_ids_are_escaped():
+    client, calls = make_client(lambda r: httpx.Response(200, json={"id": "x", "status": "s"}))
+    client.get_post("../a/b?c")
+    client.get_connection("c/1")
+    client.complete_connection("c/1", [])
+    client.delete_account("../acc")
+    paths = [c.url.raw_path.decode() for c in calls]
+    assert paths == ["/v2/posts/..%2Fa%2Fb%3Fc", "/v2/connections/c%2F1",
+                     "/v2/connections/c%2F1/complete", "/v2/accounts/..%2Facc"]
