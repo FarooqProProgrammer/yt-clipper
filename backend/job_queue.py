@@ -58,11 +58,12 @@ def recover_stale_jobs(stale_after_sec: int = STALE_AFTER_SEC) -> int:
             cursor.execute(
                 "UPDATE jobs SET status = 'failed', error = %s, locked_at = NULL, updated_at = NOW() "
                 "WHERE status = 'running' AND (locked_at IS NULL OR locked_at < NOW() - make_interval(secs => %s)) "
-                "AND attempts >= %s RETURNING project_id",
+                "AND attempts >= %s RETURNING project_id, type",
                 (f"Job timed out after {MAX_ATTEMPTS} attempts", stale_after_sec, MAX_ATTEMPTS),
             )
             failed_rows = cursor.fetchall() or []
-            for project_id in {row["project_id"] for row in failed_rows}:
+            # Same rule as jobs._reset_project_status: renders never set the project to "processing".
+            for project_id in {row["project_id"] for row in failed_rows if row["type"] != "render"}:
                 cursor.execute(
                     "UPDATE projects SET status = 'ready', updated_at = NOW() WHERE id = %s",
                     (project_id,),

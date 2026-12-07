@@ -33,16 +33,16 @@ def project_id(monkeypatch):
             cursor.execute("DELETE FROM projects WHERE id = %s", (pid,))
 
 
-def insert_job(project_id, status="queued", attempts=0, locked_age_sec=None, worker_id=None):
+def insert_job(project_id, status="queued", attempts=0, locked_age_sec=None, worker_id=None, job_type="storyboard"):
     job_id = f"job_{secrets.token_hex(8)}"
     with connect() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
                 "INSERT INTO jobs (id, project_id, type, status, attempts, locked_at, worker_id, created_at, updated_at) "
-                "VALUES (%s, %s, 'storyboard', %s, %s, "
+                "VALUES (%s, %s, %s, %s, %s, "
                 "CASE WHEN %s::int IS NULL THEN NULL ELSE NOW() - make_interval(secs => %s::int) END, "
                 "%s, clock_timestamp(), NOW())",
-                (job_id, project_id, status, attempts, locked_age_sec, locked_age_sec, worker_id),
+                (job_id, project_id, job_type, status, attempts, locked_age_sec, locked_age_sec, worker_id),
             )
     return job_id
 
@@ -98,6 +98,13 @@ def test_recover_stale_jobs_requeues_then_fails(project_id):
     assert fetch(job)["status"] == "failed"
     assert fetch(job)["error"] == "Job timed out after 3 attempts"
     assert fetch_project_status(project_id) == "ready"
+
+
+def test_stale_render_job_out_of_attempts_keeps_project_status(project_id):
+    job = insert_job(project_id, status="running", attempts=3, locked_age_sec=1000, job_type="render")
+    recover_stale_jobs(900)
+    assert fetch(job)["status"] == "failed"
+    assert fetch_project_status(project_id) == "processing"
 
 
 def test_fresh_running_job_is_not_recovered(project_id):
