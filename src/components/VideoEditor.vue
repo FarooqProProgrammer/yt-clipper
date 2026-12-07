@@ -76,6 +76,8 @@ const renderFingerprint = ref('')
 // different timeline is saved, because a render that is still queued then may read either version.
 const renderFingerprints = new Map<string, string>()
 let renderPoller: PollController | null = null
+// Set on unmount: async export steps that resolve afterwards must not start a poller nobody can stop.
+let disposed = false
 let renderTimeout: ReturnType<typeof setTimeout> | undefined
 
 const total = computed(() => duration(segments.value))
@@ -524,6 +526,7 @@ function onRenderUpdate(job: ServerJob) {
   else notify('Server export finished. Click Export video to download.')
 }
 function trackRender(job: ServerJob) {
+  if (disposed) return
   stopRenderPoll()
   renderJob.value = job
   renderPoller = pollJob(job.id, onRenderUpdate, { timeoutMs: RENDER_TIMEOUT_MS })
@@ -545,7 +548,9 @@ async function exportVideo() {
   try {
     // Computed in the same synchronous step that builds the save payload, so it matches what the worker renders.
     const fingerprint = currentFingerprint.value
-    if (!await saveCurrentProject()) {
+    const saved = await saveCurrentProject()
+    if (disposed) return
+    if (!saved) {
       notify('Could not save the project, so exporting in the browser instead.')
       await exportInBrowser()
       return
@@ -553,13 +558,16 @@ async function exportVideo() {
     // Re-attach to a render that is still queued/running (e.g. after the UI gave up waiting) instead of
     // enqueuing a duplicate. A queued one will read the timeline just saved.
     const active = await activeRenderFor(props.projectId)
+    if (disposed) return
     const job = active ?? await startRender(props.projectId)
+    if (disposed) return
     // A running render already read the timeline: known only if every save since it was enqueued matched.
     if (!active || active.status === 'queued') renderFingerprints.set(job.id, fingerprint)
     renderFingerprint.value = renderFingerprints.get(job.id) ?? ''
     renderDialogOpen.value = true
     trackRender(job)
   } catch (cause) {
+    if (disposed) return
     if (cause instanceof ApiOfflineError) { await exportInBrowser(); return }
     notify(cause instanceof Error ? cause.message : 'Server export could not start.')
   } finally {
@@ -650,6 +658,7 @@ function cancelExport() {
   if (speakerGain) speakerGain.gain.value = 1
 }
 onBeforeUnmount(() => {
+  disposed = true
   cancelExport()
   stopRenderPoll()
   if (objectUrl) URL.revokeObjectURL(objectUrl)
