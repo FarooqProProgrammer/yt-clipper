@@ -1,0 +1,121 @@
+export type ServerProject = {
+  id: string
+  title: string
+  sourceType: string
+  sourceUrl?: string | null
+  mediaUrl?: string | null
+  posterUrl?: string | null
+  durationSec: number
+  status: string
+  aspectRatio: '16:9' | '9:16' | '1:1' | '4:5' | string
+  timeline: {
+    segments: Array<{ id: string; start: number; end: number }>
+    captions: Array<Record<string, unknown>>
+    overlays?: Array<Record<string, unknown>>
+    audio?: { volume?: number; muted?: boolean }
+    aspectRatio?: string
+  }
+  createdAt?: string | null
+  updatedAt?: string | null
+  clips: Array<{ id: string; title: string; start: number; end: number; caption?: string }>
+}
+
+export type ServerJob = {
+  id: string
+  projectId: string
+  type: string
+  status: 'queued' | 'running' | 'completed' | 'failed' | string
+  progress: number
+  prompt: string
+  error?: string | null
+  result?: Record<string, unknown> | null
+}
+
+export function formatDuration(seconds: number) {
+  const total = Math.max(0, Math.floor(seconds))
+  const minutes = Math.floor(total / 60)
+  return `${String(minutes).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
+}
+
+export function projectStatusLabel(status: string) {
+  if (status === 'processing') return 'Processing'
+  if (status === 'ready') return 'Ready'
+  if (status === 'failed') return 'Failed'
+  return status
+}
+
+export async function fetchProjects(): Promise<ServerProject[]> {
+  const response = await fetch('/api/projects')
+  if (!response.ok) throw new Error('projects_unavailable')
+  return response.json()
+}
+
+export async function fetchProject(id: string): Promise<ServerProject> {
+  const response = await fetch(`/api/projects/${id}`)
+  if (!response.ok) throw new Error('project_not_found')
+  return response.json()
+}
+
+export async function saveProject(id: string, body: Record<string, unknown>): Promise<ServerProject> {
+  const response = await fetch(`/api/projects/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) throw new Error('project_save_failed')
+  return response.json()
+}
+
+export async function importYoutube(url: string, prompt: string) {
+  const response = await fetch('/api/projects/import-youtube', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, prompt, autoStoryboard: true }),
+  })
+  if (!response.ok) {
+    const detail = await response.json().catch(() => null)
+    throw new Error(typeof detail?.detail === 'string' ? detail.detail : 'youtube_import_failed')
+  }
+  return response.json() as Promise<{ project: ServerProject; job: ServerJob }>
+}
+
+export async function enqueueStoryboard(projectId: string, prompt: string): Promise<ServerJob> {
+  const response = await fetch(`/api/projects/${projectId}/storyboard`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt }),
+  })
+  if (!response.ok) throw new Error('storyboard_enqueue_failed')
+  return response.json()
+}
+
+export async function fetchJob(jobId: string): Promise<ServerJob> {
+  const response = await fetch(`/api/jobs/${jobId}`)
+  if (!response.ok) throw new Error('job_not_found')
+  return response.json()
+}
+
+export type AssetResult = {
+  id: string
+  title: string
+  url: string
+  thumbnail?: string
+  mime: string
+  kind: 'image' | 'video' | string
+  license: string
+  attribution?: string | null
+  sourcePage?: string
+}
+
+export async function searchAssets(query: string, kind: 'image' | 'video' = 'image', limit = 6): Promise<AssetResult[]> {
+  const params = new URLSearchParams({ q: query, kind, limit: String(limit) })
+  const response = await fetch(`/api/assets/search?${params}`)
+  if (!response.ok) throw new Error('asset_search_failed')
+  return response.json()
+}
+
+export async function fetchAsset(assetId: string): Promise<AssetResult> {
+  const response = await fetch(`/api/assets/${encodeURIComponent(assetId)}`)
+  if (!response.ok) throw new Error('asset_not_found')
+  return response.json()
+}

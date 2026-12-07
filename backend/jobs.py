@@ -1,0 +1,278 @@
+"""Background jobs for storyboard generation and YouTube import."""
+
+from __future__ import annotations
+
+import json
+import queue
+import secrets
+import shutil
+import subprocess
+import tempfile
+import threading
+from pathlib import Path
+
+from fastapi import HTTPException
+from pydantic import BaseModel, Field
+
+from db import connect
+from projects import ProjectCreate, ProjectUpdate, create_project, get_project, replace_clips, update_project
+from settings import resolve_settings
+from storyboard import AIError, MediaError, create_storyboard, probe_video
+
+MEDIA_ROOT = Path(__file__).resolve().parent / "media"
+MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
+
+_job_queue: queue.Queue[str] = queue.Queue()
+_worker_started = False
+_worker_lock = threading.Lock()
+
+
+class StoryboardJobCreate(BaseModel):
+    prompt: str = Field(min_length=1, max_length=2000)
+
+
+class YoutubeImportCreate(BaseModel):
+    url: str = Field(min_length=8, max_length=500)
+    title: str | None = Field(default=None, max_length=200)
+    prompt: str = Field(default="Create a concise highlight storyboard", max_length=2000)
+    autoStoryboard: bool = True
+
+
+def _public_job(row: dict) -> dict:
+    return {
+        "id": row["id"],
+        "projectId": row["project_id"],
+        "type": row["type"],
+        "status": row["status"],
+        "progress": int(row["progress"] or 0),
+        "prompt": row.get("prompt") or "",
+        "error": row.get("error"),
+        "result": json.loads(row["result_json"]) if row.get("result_json") else None,
+        "createdAt": row["created_at"].isoformat() if row.get("created_at") else None,
+        "updatedAt": row["updated_at"].isoformat() if row.get("updated_at") else None,
+    }
+
+
+def get_job(job_id: str) -> dict:
+    with connect() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT * FROM jobs WHERE id = %s", (job_id,))
+            row = cursor.fetchone()
+            if not row:
+                raise HTTPException(404, detail="Job not found")
+            return _public_job(row)
+
+
+def list_project_jobs(project_id: str) -> list[dict]:
+    get_project(project_id)
+    with connect() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT * FROM jobs WHERE project_id = %s ORDER BY created_at DESC", (project_id,))
+            return [_public_job(row) for row in (cursor.fetchall() or [])]
+
+
+def _set_job(job_id: str, *, status: str | None = None, progress: int | None = None, error: str | None = None, result: dict | None = None) -> None:
+    with connect() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT * FROM jobs WHERE id = %s", (job_id,))
+            row = cursor.fetchone()
+            if not row:
+                return
+            cursor.execute(
+                "UPDATE jobs SET status = %s, progress = %s, error = %s, result_json = %s, updated_at = NOW() WHERE id = %s",
+                (
+                    status if status is not None else row["status"],
+                    progress if progress is not None else row["progress"],
+                    error if error is not None else row.get("error"),
+                    json.dumps(result) if result is not None else row.get("result_json"),
+                    job_id,
+                ),
+            )
+
+
+def _enqueue(job_id: str) -> None:
+    ensure_worker()
+    _job_queue.put(job_id)
+
+
+def create_job(project_id: str, job_type: str, prompt: str = "", initial_result: dict | None = None) -> dict:
+    get_project(project_id)
+    job_id = f"job_{secrets.token_urlsafe(10)}"
+    with connect() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO jobs (id, project_id, type, status, progress, prompt, result_json, created_at, updated_at) "
+                "VALUES (%s, %s, %s, 'queued', 0, %s, %s, NOW(), NOW())",
+                (job_id, project_id, job_type, prompt, json.dumps(initial_result) if initial_result else None),
+            )
+    _enqueue(job_id)
+    return get_job(job_id)
+
+
+def enqueue_storyboard(project_id: str, payload: StoryboardJobCreate) -> dict:
+    project = get_project(project_id)
+    if not project.get("mediaUrl"):
+        raise HTTPException(422, detail="Project has no media to analyze")
+    update_project(project_id, ProjectUpdate(status="processing"))
+    return create_job(project_id, "storyboard", payload.prompt.strip())
+
+
+def import_youtube(payload: YoutubeImportCreate) -> dict:
+    url = payload.url.strip()
+    if "youtube.com" not in url and "youtu.be" not in url:
+        raise HTTPException(422, detail="Enter a valid YouTube URL")
+    title = (payload.title or "YouTube import").strip() or "YouTube import"
+    project = create_project(ProjectCreate(
+        title=title,
+        sourceType="youtube",
+        sourceUrl=url,
+        status="processing",
+    ))
+    initial = {"autoStoryboard": True, "prompt": payload.prompt.strip()} if payload.autoStoryboard else {"autoStoryboard": False}
+    job = create_job(project["id"], "youtube_import", payload.prompt.strip(), initial_result=initial)
+    return {"project": get_project(project["id"]), "job": get_job(job["id"])}
+
+
+def _run_storyboard(job: dict) -> None:
+    project = get_project(job["projectId"])
+    media_name = (project.get("mediaUrl") or "").replace("/media/", "", 1)
+    source = MEDIA_ROOT / media_name
+    if not source.is_file():
+        raise MediaError("Project media file is missing")
+    _set_job(job["id"], status="running", progress=10)
+    provider, model, key = resolve_settings()
+    if provider != "openai" or not key:
+        raise AIError("AI is not configured")
+    duration, has_audio = probe_video(source)
+    _set_job(job["id"], progress=35)
+    with tempfile.TemporaryDirectory(prefix="clipcraft-job-") as temp:
+        storyboard = create_storyboard(source, Path(temp), job["prompt"], duration, has_audio, key, model)
+    _set_job(job["id"], progress=80)
+    clips = [
+        {
+            "id": beat["id"],
+            "title": beat["title"],
+            "start": beat["start"],
+            "end": beat["end"],
+            "caption": beat.get("caption") or "",
+            "purpose": beat.get("purpose") or "",
+            "sortOrder": index,
+        }
+        for index, beat in enumerate(storyboard["beats"])
+    ]
+    segments = [{"id": beat["id"], "start": beat["start"], "end": beat["end"]} for beat in storyboard["beats"]]
+    captions = []
+    offset = 0.0
+    for beat in storyboard["beats"]:
+        length = beat["end"] - beat["start"]
+        if beat.get("caption"):
+            captions.append({
+                "id": f"cap_{beat['id']}",
+                "text": beat["caption"],
+                "start": offset,
+                "end": offset + length,
+                "color": "#ffffff",
+                "size": 44,
+                "position": "bottom",
+            })
+        offset += length
+    update_project(job["projectId"], ProjectUpdate(
+        status="ready",
+        aspectRatio=storyboard["aspectRatio"],
+        durationSec=duration,
+        timeline={"segments": segments, "captions": captions, "aspectRatio": storyboard["aspectRatio"]},
+        clips=clips,
+    ))
+    _set_job(job["id"], status="completed", progress=100, result=storyboard, error=None)
+
+
+def _run_youtube_import(job: dict) -> None:
+    project = get_project(job["projectId"])
+    url = project.get("sourceUrl")
+    if not url:
+        raise MediaError("Missing YouTube URL")
+    if shutil.which("yt-dlp") is None:
+        raise MediaError("yt-dlp is not installed on the server PATH")
+    _set_job(job["id"], status="running", progress=5)
+    target_dir = MEDIA_ROOT / project["id"]
+    target_dir.mkdir(parents=True, exist_ok=True)
+    output_template = str(target_dir / "source.%(ext)s")
+    command = [
+        "yt-dlp",
+        "-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b",
+        "--merge-output-format", "mp4",
+        "-o", output_template,
+        "--no-playlist",
+        url,
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=900, check=False)
+    if result.returncode:
+        raise MediaError((result.stderr or result.stdout or "yt-dlp failed")[-500:])
+    files = sorted(target_dir.glob("source.*"))
+    if not files:
+        raise MediaError("Download finished without a media file")
+    source = files[0]
+    relative = f"{project['id']}/{source.name}"
+    duration, _has_audio = probe_video(source)
+    _set_job(job["id"], progress=70)
+    update_project(job["projectId"], ProjectUpdate(
+        status="ready",
+        mediaPath=relative,
+        durationSec=duration,
+        timeline={
+            "segments": [{"id": "full", "start": 0, "end": duration}],
+            "captions": [],
+            "aspectRatio": project.get("aspectRatio") or "16:9",
+        },
+    ))
+    follow = job.get("result") or {}
+    auto = isinstance(follow, dict) and bool(follow.get("autoStoryboard"))
+    follow_prompt = str(follow.get("prompt") or job.get("prompt") or "Create a concise highlight storyboard") if isinstance(follow, dict) else job.get("prompt")
+    _set_job(job["id"], status="completed", progress=100, result={"mediaPath": relative, "durationSec": duration}, error=None)
+    if auto:
+        create_job(job["projectId"], "storyboard", str(follow_prompt or "Create a concise highlight storyboard"))
+
+
+def _process(job_id: str) -> None:
+    job = get_job(job_id)
+    try:
+        if job["type"] == "storyboard":
+            _run_storyboard(job)
+        elif job["type"] == "youtube_import":
+            _run_youtube_import(job)
+        else:
+            _set_job(job_id, status="failed", error=f"Unknown job type: {job['type']}")
+    except (AIError, MediaError, HTTPException) as exc:
+        message = str(exc.detail if isinstance(exc, HTTPException) else exc)
+        if isinstance(exc, HTTPException) and isinstance(exc.detail, dict):
+            message = str(exc.detail.get("message") or exc.detail)
+        _set_job(job_id, status="failed", error=message[:800])
+        try:
+            update_project(job["projectId"], ProjectUpdate(status="ready"))
+        except Exception:
+            pass
+    except Exception as exc:  # noqa: BLE001 - worker must never die on one job
+        _set_job(job_id, status="failed", error=f"Unexpected job failure: {exc}"[:800])
+        try:
+            update_project(job["projectId"], ProjectUpdate(status="ready"))
+        except Exception:
+            pass
+
+
+def _worker_loop() -> None:
+    while True:
+        job_id = _job_queue.get()
+        try:
+            _process(job_id)
+        finally:
+            _job_queue.task_done()
+
+
+def ensure_worker() -> None:
+    global _worker_started
+    with _worker_lock:
+        if _worker_started:
+            return
+        thread = threading.Thread(target=_worker_loop, name="clipcraft-jobs", daemon=True)
+        thread.start()
+        _worker_started = True

@@ -1,0 +1,53 @@
+# Optional AI storyboard API
+
+A standalone FastAPI service for the Vue editor. It processes an uploaded video for a single request, samples eight frames and transcribes its audio with OpenAI when an audio stream exists. It returns source video time ranges for the editor to apply; it does not edit or persist the media.
+
+## Run
+
+Install Python 3.10+, FFmpeg and FFprobe (both must be on `PATH`). From `backend`:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+$env:OPENAI_API_KEY = "your-api-key" # optional fallback until a key is saved in PostgreSQL
+$env:DATABASE_URL = 'postgresql://localhost:5432/clipcraft' # replace with your connection URL
+$env:AI_CONFIG_ENCRYPTION_KEY = "paste-a-Fernet-key-here"
+python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Generate a persistent encryption key once with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and keep it outside version control. Changing that key makes stored API keys unreadable. On macOS/Linux, activate with `source .venv/bin/activate` and export environment variables with `export`. `DATABASE_URL` and `AI_CONFIG_ENCRYPTION_KEY` are required to save settings. Without a stored key, the storyboard API falls back to `OPENAI_API_KEY`; its model fallback is `OPENAI_MODEL` (default `gpt-4.1-mini`). `OPENAI_TRANSCRIPTION_MODEL` defaults to `whisper-1`. Use a vision model that supports JSON output. With no key, `POST /api/storyboard` returns HTTP 503 and `detail.code: ai_not_configured`.
+
+Apply the root Prisma migration before configuring `DATABASE_URL`. The Python runtime uses `psycopg` against `ai_configuration` with text ID `default`, columns `provider`, `model`, `encrypted_api_key`, `created_at`, and `updated_at`. Prisma owns the schema only; the API explicitly updates `updated_at` on each write. `GET /api/ai-settings` returns `{ "provider": "openai", "model": "gpt-4.1-mini", "hasApiKey": false }` with effective values. `PUT /api/ai-settings` accepts JSON `{ "provider": "openai", "model": "gpt-4o-mini", "apiKey": "..." }` and returns the same redacted response. `apiKey` omitted preserves the stored key; an empty string clears it. Only OpenAI is supported. The encrypted key is stored in `ai_configuration.id = 'default'` and plaintext is never returned.
+
+Bind only to `127.0.0.1`; CORS defaults to local Vite origins on port 5173 (`STORYBOARD_CORS_ORIGINS` overrides it). The settings routes have no authentication: local access and the configured CORS are the trust boundary, so do not expose this server through a public reverse proxy. CORS alone does not protect the API from non-browser clients.
+
+## Request and response
+
+`POST http://localhost:8000/api/storyboard` with multipart fields `video` (MP4, MOV, WebM, MKV or AVI) and `prompt` (1–2000 characters). Example:
+
+```powershell
+curl.exe -X POST http://localhost:8000/api/storyboard -F "video=@sample.mp4" -F "prompt=Create a concise vertical highlight"
+```
+
+Response:
+
+```json
+{
+  "summary": "A concise highlight of the main demonstration",
+  "aspectRatio": "9:16",
+  "beats": [
+    {"id": "opening", "title": "Opening", "purpose": "Establish context", "start": 1.2, "end": 4.5, "caption": "See it in action"}
+  ]
+}
+```
+
+Times are seconds in the original upload. Uploaded media and derived frames/audio live in a temporary directory removed after the request, including on failure. The service limits uploads to 300 MB and duration to 30 minutes. Invalid media returns 415, oversize uploads 413, invalid model responses or OpenAI failures 502. Sampling is sparse and may miss short events; review the returned beats before applying edits.
+
+## Tests
+
+```powershell
+python -m pytest -q
+```
+
+Validation, encrypted-settings, and missing-key tests run without PostgreSQL or an API key. The media test uses FFmpeg when available. Live OpenAI and PostgreSQL integration require configured credentials and a migrated database.
