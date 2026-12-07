@@ -41,19 +41,22 @@ def claim_next_job(worker_id: str) -> str | None:
 
 
 def recover_stale_jobs(stale_after_sec: int = STALE_AFTER_SEC) -> int:
-    """Requeue (or fail, once out of attempts) running jobs whose lock is stale."""
+    """Requeue (or fail, once out of attempts) running jobs whose lock is stale.
+
+    Running jobs with no lock (left over from the old in-memory worker) are always stale.
+    """
     with connect() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
                 "UPDATE jobs SET status = 'queued', locked_at = NULL, worker_id = NULL, updated_at = NOW() "
-                "WHERE status = 'running' AND locked_at < NOW() - make_interval(secs => %s) "
+                "WHERE status = 'running' AND (locked_at IS NULL OR locked_at < NOW() - make_interval(secs => %s)) "
                 "AND attempts < %s",
                 (stale_after_sec, MAX_ATTEMPTS),
             )
             requeued = cursor.rowcount or 0
             cursor.execute(
                 "UPDATE jobs SET status = 'failed', error = %s, locked_at = NULL, updated_at = NOW() "
-                "WHERE status = 'running' AND locked_at < NOW() - make_interval(secs => %s) "
+                "WHERE status = 'running' AND (locked_at IS NULL OR locked_at < NOW() - make_interval(secs => %s)) "
                 "AND attempts >= %s RETURNING project_id",
                 (f"Job timed out after {MAX_ATTEMPTS} attempts", stale_after_sec, MAX_ATTEMPTS),
             )

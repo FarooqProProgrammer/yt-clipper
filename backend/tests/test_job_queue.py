@@ -14,6 +14,7 @@ from jobs import create_job  # noqa: E402
 
 @pytest.fixture
 def project_id(monkeypatch):
+    # Truncates `jobs`: TEST_DATABASE_URL must only ever point at a disposable test database.
     monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
     pid = f"proj_test_{secrets.token_hex(6)}"
     with connect() as connection:
@@ -100,6 +101,13 @@ def test_recover_stale_jobs_requeues_then_fails(project_id):
 def test_fresh_running_job_is_not_recovered(project_id):
     insert_job(project_id, status="running", attempts=1, locked_age_sec=10)
     assert recover_stale_jobs(900) == 0
+
+
+def test_running_job_without_lock_is_recovered(project_id):
+    job = insert_job(project_id, status="running", attempts=0)
+    assert fetch(job)["locked_at"] is None
+    assert recover_stale_jobs(900) == 1
+    assert fetch(job)["status"] == "queued"
 
 
 def test_create_job_persists_queued_without_memory_queue(project_id):
