@@ -14,6 +14,7 @@ MAX_ATTEMPTS = 3
 STALE_AFTER_SEC = 900
 RECOVER_INTERVAL_SEC = 60.0
 HEARTBEAT_SEC = 60
+MAX_BACKOFF_SEC = 60.0
 
 log = logging.getLogger("clipcraft.worker")
 
@@ -113,6 +114,12 @@ def release_worker_jobs(worker_id: str) -> int:
             return cursor.rowcount or 0
 
 
+def backoff_delay(poll_interval: float, failures: int) -> float:
+    """Wait after `failures` consecutive poll errors: poll_interval doubling, capped."""
+    exponent = min(max(failures - 1, 0), 32)  # bounded so the float never overflows
+    return min(poll_interval * (2 ** exponent), MAX_BACKOFF_SEC)
+
+
 def run_worker(
     stop: threading.Event,
     poll_interval: float = 1.0,
@@ -140,6 +147,7 @@ def _worker_loop(stop: threading.Event, poll_interval: float, worker_id: str, he
     import jobs  # local import: jobs imports this module for ensure_worker
 
     last_recover = float("-inf")
+    failures = 0
     while not stop.is_set():
         try:
             now = time.monotonic()
@@ -150,9 +158,16 @@ def _worker_loop(stop: threading.Event, poll_interval: float, worker_id: str, he
                     log.info("worker %s recovered %d stale job(s)", worker_id, recovered)
             job_id = claim_next_job(worker_id)
         except Exception:  # noqa: BLE001 - e.g. database briefly unavailable
-            log.exception("worker %s failed to poll for jobs", worker_id)
-            stop.wait(poll_interval)
+            failures += 1
+            if failures == 1:
+                log.exception("worker %s failed to poll for jobs; backing off", worker_id)
+            else:
+                log.debug("worker %s poll failed again (%d in a row)", worker_id, failures)
+            stop.wait(backoff_delay(poll_interval, failures))
             continue
+        if failures:
+            log.info("worker %s recovered after %d failed poll(s)", worker_id, failures)
+            failures = 0
         if job_id:
             beat_stop, beat_thread = start_heartbeat(job_id, worker_id, heartbeat_interval)
             try:

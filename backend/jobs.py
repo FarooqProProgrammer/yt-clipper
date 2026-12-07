@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
+import os
 import secrets
 import shutil
 import subprocess
@@ -26,6 +28,7 @@ MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
 
 _worker_started = False
 _worker_lock = threading.Lock()
+log = logging.getLogger("clipcraft.worker")
 
 
 class StoryboardJobCreate(BaseModel):
@@ -325,6 +328,9 @@ def ensure_worker() -> None:
     global _worker_started
     with _worker_lock:
         if _worker_started:
+            return
+        if not os.getenv("DATABASE_URL"):
+            log.info("DATABASE_URL is not set; the embedded job worker was not started")
             return
         thread = threading.Thread(target=run_worker, args=(threading.Event(),), name="clipcraft-jobs", daemon=True)
         thread.start()
