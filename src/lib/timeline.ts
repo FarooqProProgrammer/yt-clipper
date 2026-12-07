@@ -47,6 +47,20 @@ export function removeSegment(segments: Segment[], id: string): Segment[] {
   return segments.filter((segment) => segment.id !== id)
 }
 
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value).filter(([, entry]) => entry !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableStringify(entry)}`).join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+/** Identifies the rendered content of a saved timeline (segments, captions, overlays, ratio, audio); key order doesn't matter. */
+export function timelineFingerprint(timeline: Record<string, unknown>): string {
+  return stableStringify(timeline)
+}
+
 export function moveSegment(segments: Segment[], id: string, direction: -1 | 1): Segment[] {
   const index = segments.findIndex((segment) => segment.id === id)
   const target = index + direction

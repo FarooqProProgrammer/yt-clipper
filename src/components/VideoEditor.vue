@@ -13,7 +13,7 @@ import { pollJob, type PollController } from '../lib/jobPoller'
 import { createHistory, pushHistory, redo, undo, type EditorHistory, type EditorSnapshot } from '../lib/history'
 import { parseEditorTimeline, toSavePayload } from '../lib/mappers'
 import '../editor.css'
-import { duration, locateTime, moveSegment, removeSegment, splitAt, trimSegment, type Segment } from '../lib/timeline'
+import { duration, locateTime, moveSegment, removeSegment, splitAt, timelineFingerprint, trimSegment, type Segment } from '../lib/timeline'
 
 type Ratio = '16:9' | '9:16' | '1:1' | '4:5'
 type Caption = { id: string; text: string; start: number; end: number; color: string; size: number; position: 'center' | 'bottom' }
@@ -68,6 +68,8 @@ const RENDER_TIMEOUT_MS = 15 * 60_000
 const renderJob = ref<ServerJob | null>(null)
 const renderDialogOpen = ref(false)
 const renderStarting = ref(false)
+// Fingerprint of the timeline that was saved for the current render job.
+const renderFingerprint = ref('')
 let renderPoller: PollController | null = null
 let renderTimeout: ReturnType<typeof setTimeout> | undefined
 
@@ -175,6 +177,18 @@ function hydrateFromServer(project: ServerProject) {
   if (video.value?.readyState) onLoaded()
 }
 
+function currentSavePayload() {
+  return toSavePayload({
+    title: projectName.value,
+    segments: segments.value,
+    captions: captions.value,
+    overlays: overlays.value,
+    ratio: ratio.value,
+    volume: volume.value,
+    muted: muted.value,
+  })
+}
+
 async function saveCurrentProject() {
   if (!props.projectId) {
     notify('Open a saved project or import one to persist edits.')
@@ -186,15 +200,7 @@ async function saveCurrentProject() {
   }
   saving.value = true
   try {
-    const payload = toSavePayload({
-      title: projectName.value,
-      segments: segments.value,
-      captions: captions.value,
-      overlays: overlays.value,
-      ratio: ratio.value,
-      volume: volume.value,
-      muted: muted.value,
-    })
+    const payload = currentSavePayload()
     const saved = await saveProject(props.projectId, payload)
     saveLabel.value = 'Saved just now'
     emit('saved', saved)
@@ -465,6 +471,8 @@ const renderResult = computed(() => {
   const warnings = Array.isArray(result?.warnings) ? result.warnings as unknown[] : []
   return outputUrl ? { outputUrl, overlaysSkipped: warnings.includes('overlays_skipped') } : null
 })
+const currentFingerprint = computed(() => timelineFingerprint(currentSavePayload().timeline))
+const renderStale = computed(() => renderJob.value?.status === 'completed' && renderFingerprint.value !== currentFingerprint.value)
 function stopRenderPoll() {
   renderPoller?.stop()
   renderPoller = null
@@ -476,7 +484,10 @@ function onRenderUpdate(job: ServerJob) {
   renderJob.value = job
   if (job.status !== 'completed' && job.status !== 'failed') return
   stopRenderPoll()
-  if (!renderDialogOpen.value) notify(job.status === 'completed' ? 'Server export finished. Click Export video to download.' : 'Server export failed. Click Export video to try again.')
+  if (renderDialogOpen.value) return
+  if (job.status === 'failed') notify('Server export failed. Click Export video to try again.')
+  else if (renderStale.value) notify('Server export finished, but you have edited since. Click Export video to render the latest version.')
+  else notify('Server export finished. Click Export video to download.')
 }
 function trackRender(job: ServerJob) {
   stopRenderPoll()
@@ -490,18 +501,23 @@ function trackRender(job: ServerJob) {
 }
 async function exportVideo() {
   if (exporting.value || renderStarting.value || !segments.value.length) return
-  // A server render is in progress or finished: reopen its dialog instead of starting another.
-  if (renderJob.value && renderJob.value.status !== 'failed') { renderDialogOpen.value = true; return }
+  // A render is in progress, or finished for the current edit: reopen its dialog instead of starting another.
+  if (renderJob.value && renderJob.value.status !== 'failed' && !renderStale.value) { renderDialogOpen.value = true; return }
+  // A finished render of an earlier edit is out of date: drop it and render the current edit.
+  if (renderStale.value) { stopRenderPoll(); renderJob.value = null }
   // Local uploads only exist in this tab, so the server cannot render them.
   if (!props.projectId || sourceFile.value) { await exportInBrowser(); return }
   renderStarting.value = true
   try {
+    // Computed in the same synchronous step that builds the save payload, so it matches what the worker renders.
+    const fingerprint = currentFingerprint.value
     if (!await saveCurrentProject()) {
       notify('Could not save the project, so exporting in the browser instead.')
       await exportInBrowser()
       return
     }
     const job = await startRender(props.projectId)
+    renderFingerprint.value = fingerprint
     renderDialogOpen.value = true
     trackRender(job)
   } catch (cause) {
@@ -626,7 +642,7 @@ onBeforeUnmount(() => {
     <section class="editor-timeline" aria-label="Editing timeline"><div class="timeline-toolbar"><div class="timeline-tools"><button type="button" :disabled="!canUndo" @click="undoEdit"><Undo2 :size="15" /> Undo</button><button type="button" :disabled="!canRedo" @click="redoEdit"><Redo2 :size="15" /> Redo</button><span class="timeline-tool-divider" /><button type="button" :disabled="!segments.length" @click="editSplit"><Scissors :size="15" /> Split</button><button type="button" :disabled="!selected" @click="editDelete"><Trash2 :size="15" /> Delete</button><span class="timeline-tool-divider" /><button type="button" :disabled="!selected" aria-label="Move clip left" @click="editMove(-1)"><ArrowLeft :size="15" /></button><button type="button" :disabled="!selected" aria-label="Move clip right" @click="editMove(1)"><ArrowRight :size="15" /></button></div><div class="timeline-toolbar-right"><span>{{ segments.length }} {{ segments.length === 1 ? 'clip' : 'clips' }} · {{ formatTime(total) }}</span><span class="timeline-scale">Fit timeline <Maximize2 :size="13" /></span></div></div><div class="timeline-main"><div class="track-labels"><div class="track-header">TRACKS</div><div class="track-label"><Film :size="14" /> Video</div><div class="track-label"><Type :size="14" /> Text</div><div class="track-label"><Image :size="14" /> Overlay</div><div class="track-label"><Music2 :size="14" /> Audio</div></div><div class="track-content"><div class="ruler" @click="clickTimeline"><span v-for="tick in 9" :key="tick" :style="{ left: `${(tick - 1) * 12.5}%` }">{{ formatTime((tick - 1) / 8 * total) }}</span></div><div class="track-playhead" :style="{ left: `${timelinePercent}%` }" aria-hidden="true"><span /></div><div class="video-track" @click.self="clickTimeline"><button v-for="(segment, index) in segments" :key="segment.id" class="timeline-segment" :class="{ selected: selectedId === segment.id }" type="button" :style="{ width: `${(segment.end - segment.start) / total * 100}%` }" @click="selectedId = segment.id; seek(duration(segments.slice(0, index)))"><span class="segment-grip" /><span class="segment-filmstrip"><span v-for="frame in 5" :key="frame" :style="{ backgroundImage: `url(${projectImage || 'https://images.unsplash.com/photo-1490750967868-88aa4486c946?w=300&q=70'})` }" /></span><span class="segment-name">{{ sourceName }}</span><span class="segment-grip" /></button></div><div class="text-track" @click.self="clickTimeline"><button v-for="caption in captions" :key="caption.id" class="timeline-caption" type="button" :style="{ left: `${caption.start / total * 100}%`, width: `${(caption.end - caption.start) / total * 100}%` }" @click="panel = 'Text'; selectedCaptionId = caption.id; seek(caption.start)"><Type :size="12" /> {{ caption.text }}</button></div><div class="overlay-track" @click.self="clickTimeline"><button v-for="overlay in overlays" :key="overlay.id" class="timeline-overlay" type="button" :style="{ left: `${overlay.start / total * 100}%`, width: `${(overlay.end - overlay.start) / total * 100}%` }" @click="seek(overlay.start)"><Image :size="12" /> {{ overlay.label }}</button></div><div class="audio-track" @click="clickTimeline"><span v-if="segments.length" class="audio-waveform">{{ '▂▅▃▆▄▇▃▅▂▆▄▂▇▃▅▆▄▂▅▃▇▄▆▂▅▃▆▄▇▃▅▂▆▄▂▇▃▅▆▄▂▅▃▇▄▆▂▅▃▆▄▇▃▅▂▆▄▂▇▃▅▆▄▂▅▃▇▄▆▂' }}</span></div></div></div><div class="timeline-footer"><span>Drag the playhead to scrub · Select a clip to trim · Split to make a cut</span><span>Local edits are kept in this tab</span></div></section>
 
     <div v-if="exporting" class="editor-export-backdrop"><div class="export-dialog" role="dialog" aria-modal="true" aria-label="Exporting video"><div class="export-icon"><ArrowDownToLine :size="24" /></div><h2>Exporting your video</h2><p>Rendering your edits in real time. Keep this tab open.</p><div class="export-progress"><span :style="{ width: `${exportProgress}%` }" /></div><strong>{{ Math.floor(exportProgress) }}%</strong><button type="button" @click="cancelExport">Cancel export</button></div></div>
-    <div v-if="renderDialogOpen && renderJob" class="editor-export-backdrop" @click.self="closeRenderDialog"><div class="export-dialog" role="dialog" aria-modal="true" aria-label="Server export"><div class="export-icon"><ArrowDownToLine :size="24" /></div><template v-if="renderResult"><h2>Your video is ready</h2><p>Rendered on the server as an MP4.</p><p v-if="renderResult.overlaysSkipped" class="export-warning">Image overlays aren't in server exports yet — use Browser export to include them.</p><div class="export-actions"><a class="export-download" :href="renderResult.outputUrl" :download="`${projectName || 'clipcraft-edit'}.mp4`">Download MP4</a><button v-if="renderResult.overlaysSkipped" type="button" @click="switchToBrowserExport">Browser export</button><button type="button" @click="renderAgain">Render again</button><button type="button" @click="closeRenderDialog">Close</button></div></template><template v-else-if="renderJob.status === 'failed'"><h2>Server export failed</h2><p>{{ renderJob.error || 'The server could not render this video.' }}</p><div class="export-actions"><button type="button" @click="switchToBrowserExport">Try browser export</button><button type="button" @click="closeRenderDialog">Close</button></div></template><template v-else><h2>Exporting your video</h2><p>Rendering on server — you can keep editing or close this dialog</p><div class="export-progress"><span :style="{ width: `${renderJob.progress}%` }" /></div><strong>{{ Math.floor(renderJob.progress) }}%</strong><button type="button" @click="closeRenderDialog">Close</button></template></div></div>
+    <div v-if="renderDialogOpen && renderJob" class="editor-export-backdrop" @click.self="closeRenderDialog"><div class="export-dialog" role="dialog" aria-modal="true" aria-label="Server export"><div class="export-icon"><ArrowDownToLine :size="24" /></div><template v-if="renderResult && renderStale"><h2>Render is out of date</h2><p>This render is from an earlier version of your edit.</p><div class="export-actions"><button class="export-primary" type="button" @click="renderAgain">Render again</button><a class="export-secondary" :href="renderResult.outputUrl" :download="`${projectName || 'clipcraft-edit'}.mp4`">Download earlier MP4</a><button type="button" @click="closeRenderDialog">Close</button></div></template><template v-else-if="renderResult"><h2>Your video is ready</h2><p>Rendered on the server as an MP4.</p><p v-if="renderResult.overlaysSkipped" class="export-warning">Image overlays aren't in server exports yet — use Browser export to include them.</p><div class="export-actions"><a class="export-download" :href="renderResult.outputUrl" :download="`${projectName || 'clipcraft-edit'}.mp4`">Download MP4</a><button v-if="renderResult.overlaysSkipped" type="button" @click="switchToBrowserExport">Browser export</button><button type="button" @click="renderAgain">Render again</button><button type="button" @click="closeRenderDialog">Close</button></div></template><template v-else-if="renderJob.status === 'failed'"><h2>Server export failed</h2><p>{{ renderJob.error || 'The server could not render this video.' }}</p><div class="export-actions"><button type="button" @click="switchToBrowserExport">Try browser export</button><button type="button" @click="closeRenderDialog">Close</button></div></template><template v-else><h2>Exporting your video</h2><p>Rendering on server — you can keep editing or close this dialog</p><div class="export-progress"><span :style="{ width: `${renderJob.progress}%` }" /></div><strong>{{ Math.floor(renderJob.progress) }}%</strong><button type="button" @click="closeRenderDialog">Close</button></template></div></div>
     <div v-if="toast" class="editor-toast" role="status">{{ toast }}</div>
   </div>
 </template>
