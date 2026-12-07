@@ -40,14 +40,22 @@ def test_build_ass_bottom_margin_and_skips_empty():
     dialogue = [line for line in text.splitlines() if line.startswith("Dialogue:")]
     assert len(dialogue) == 1
     assert "\\an2" in dialogue[0] and "\\c&H0000FF00&" in dialogue[0] and "\\fs54" in dialogue[0]
-    assert ",130,," in dialogue[0]  # MarginV = round(1080 * 0.12)
+    assert ",161,," in dialogue[0]  # MarginV = round(0.18 * 1080 - 0.61 * 54)
     assert "BorderStyle" in text and "&H58000000" in text
+
+
+def test_build_ass_bottom_margin_matches_editor_box_centre():
+    text = build_ass([{"text": "Hi", "start": 0, "end": 1, "color": "#ffffff", "size": 44, "position": "bottom"}], 1080, 1920)
+    dialogue = next(line for line in text.splitlines() if line.startswith("Dialogue:"))
+    assert "\\fs117" in dialogue
+    assert dialogue.split(",")[7] == "274"  # MarginV = round(0.18 * 1920 - 0.61 * 117)
 
 
 def test_command_has_trim_concat_crop_for_each_segment():
     cmd = build_render_command(Path("src.mp4"), {"segments": [{"start": 0, "end": 2}, {"start": 4, "end": 6}], "aspectRatio": "9:16"}, 10, True, "out.mp4", None)
     graph = cmd[cmd.index("-filter_complex") + 1]
-    assert graph.count("trim=start=") == 2 and "concat=n=2:v=1:a=1" in graph
+    assert graph.count("[0:v]trim=start=") == 2 and graph.count("[0:a]atrim=start=") == 2
+    assert "concat=n=2:v=1:a=1" in graph
     assert "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920" in graph
     assert cmd[-1] == "out.mp4"
 

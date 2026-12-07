@@ -109,7 +109,8 @@ def build_ass(captions: list[dict], width: int, height: int) -> str:
         size = _number(caption.get("size")) or 44
         font_size = round(size * height / 720)
         center = caption.get("position") == "center"
-        align, margin_v = ("\\an5", 0) if center else ("\\an2", round(height * 0.12))
+        # Bottom: puts a single-line box centre at ~0.82*H, where the editor preview draws it.
+        align, margin_v = ("\\an5", 0) if center else ("\\an2", max(0, round(0.18 * height - 0.61 * font_size)))
         # In BorderStyle=3 the outline width is the box padding; the editor pads ~0.175*fs per side.
         overrides = f"{align}\\c{ass_color(caption.get('color'))}&\\fs{font_size}\\bord{max(1, round(font_size * 0.18))}"
         lines.append(f"Dialogue: 0,{ass_time(caption['start'])},{ass_time(caption['end'])},Default,,"
@@ -140,8 +141,7 @@ def build_render_command(source: Path, timeline: dict, duration: float, has_audi
         parts.append(f"[0:v]trim=start={_seconds(start)}:end={_seconds(end)},setpts=PTS-STARTPTS[v{index}]")
         pads.append(f"[v{index}]")
         if keep_audio:
-            # Named options in end/start order keep the string distinct from the video trim.
-            parts.append(f"[0:a]atrim=end={_seconds(end)}:start={_seconds(start)},asetpts=PTS-STARTPTS[a{index}]")
+            parts.append(f"[0:a]atrim=start={_seconds(start)}:end={_seconds(end)},asetpts=PTS-STARTPTS[a{index}]")
             pads.append(f"[a{index}]")
     concat_outputs = "[vcat][acat]" if keep_audio else "[vcat]"
     parts.append(f"{''.join(pads)}concat=n={len(segments)}:v=1:a={1 if keep_audio else 0}{concat_outputs}")
