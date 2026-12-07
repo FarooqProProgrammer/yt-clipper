@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from psycopg.rows import dict_row
 
-MODEL_PATTERN = re.compile(r"^[a-zA-Z0-9._:-]{1,100}$")
+MODEL_PATTERN = re.compile(r"^[a-zA-Z0-9._:/-]{1,100}$")
 
 
 class SettingsUpdate(BaseModel):

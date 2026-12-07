@@ -73,3 +73,12 @@ def test_put_without_database_reports_configuration_error(monkeypatch):
     response = TestClient(app).put("/api/ai-settings", json={"model": "gpt-4o"})
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "ai_settings_not_configured"
+
+
+def test_model_pattern_accepts_gateway_routed_names():
+    from settings import MODEL_PATTERN
+
+    assert MODEL_PATTERN.fullmatch("group/never-stuck")
+    assert MODEL_PATTERN.fullmatch("gpt-4.1-mini")
+    assert not MODEL_PATTERN.fullmatch("bad model")
+
