@@ -8,7 +8,7 @@ import {
 import UiButton from './ui/Button.vue'
 import AiAgentPanel from './AiAgentPanel.vue'
 import { applyAgentPlan, type AgentOverlay, type AgentPlan } from '../lib/agentPlan'
-import { ApiOfflineError, saveProject, startRender, type ServerJob, type ServerProject } from '../lib/api'
+import { ApiOfflineError, fetchProjectJobs, findActiveRender, saveProject, startRender, type ServerJob, type ServerProject } from '../lib/api'
 import { pollJob, type PollController } from '../lib/jobPoller'
 import { createHistory, pushHistory, redo, undo, type EditorHistory, type EditorSnapshot } from '../lib/history'
 import { parseEditorTimeline, toSavePayload } from '../lib/mappers'
@@ -64,12 +64,17 @@ let audioContext: AudioContext | null = null
 let audioDestination: MediaStreamAudioDestinationNode | null = null
 let speakerGain: GainNode | null = null
 let toastTimer: ReturnType<typeof setTimeout> | undefined
-const RENDER_TIMEOUT_MS = 15 * 60_000
+// Must outlast what the server may legitimately take: a 30-min source with the 1800 s FFmpeg timeout,
+// plus queueing and stale-lock recovery after a worker restart. Giving up earlier invites duplicate renders.
+const RENDER_TIMEOUT_MS = 35 * 60_000
 const renderJob = ref<ServerJob | null>(null)
 const renderDialogOpen = ref(false)
 const renderStarting = ref(false)
-// Fingerprint of the timeline that was saved for the current render job.
+// Fingerprint of the timeline that was saved for the current render job ('' = unknown, shown as out of date).
 const renderFingerprint = ref('')
+// Timeline fingerprint each render started from this editor will read. Reset to unknown ('') once a
+// different timeline is saved, because a render that is still queued then may read either version.
+const renderFingerprints = new Map<string, string>()
 let renderPoller: PollController | null = null
 let renderTimeout: ReturnType<typeof setTimeout> | undefined
 
@@ -201,7 +206,11 @@ async function saveCurrentProject() {
   saving.value = true
   try {
     const payload = currentSavePayload()
+    const savedFingerprint = timelineFingerprint(payload.timeline)
     const saved = await saveProject(props.projectId, payload)
+    for (const [jobId, known] of renderFingerprints) {
+      if (known !== savedFingerprint) renderFingerprints.set(jobId, '')
+    }
     saveLabel.value = 'Saved just now'
     emit('saved', saved)
     notify('Project saved.')
@@ -215,8 +224,33 @@ async function saveCurrentProject() {
 }
 
 watch(() => props.initialProject, (project) => {
-  if (project) hydrateFromServer(project)
+  if (!project) return
+  hydrateFromServer(project)
+  void reattachRenderOnOpen(project)
 }, { immediate: true })
+
+async function activeRenderFor(projectId: string): Promise<ServerJob | null> {
+  try {
+    return findActiveRender(await fetchProjectJobs(projectId))
+  } catch {
+    return null
+  }
+}
+
+// Reopening a project whose render is still in flight shows its progress instead of offering a duplicate.
+async function reattachRenderOnOpen(project: ServerProject) {
+  if (!project.id || renderJob.value) return
+  // Captured synchronously right after hydration, i.e. the saved timeline. (Not via the
+  // `currentFingerprint` computed: this runs from an immediate watcher before it is declared.)
+  const hydrated = timelineFingerprint(currentSavePayload().timeline)
+  const job = await activeRenderFor(project.id)
+  if (!job || renderJob.value || renderStarting.value || props.initialProject?.id !== project.id) return
+  // A queued render reads the saved timeline when it starts; a running one did so too if the project
+  // has not been saved since it was enqueued. Otherwise the timeline it used is unknown.
+  const savedBefore = project.updatedAt && job.createdAt && Date.parse(project.updatedAt) <= Date.parse(job.createdAt)
+  renderFingerprint.value = job.status === 'queued' || savedBefore ? hydrated : ''
+  trackRender(job)
+}
 
 onMounted(() => {
   if (!props.initialProject && props.mediaUrl) {
@@ -516,8 +550,13 @@ async function exportVideo() {
       await exportInBrowser()
       return
     }
-    const job = await startRender(props.projectId)
-    renderFingerprint.value = fingerprint
+    // Re-attach to a render that is still queued/running (e.g. after the UI gave up waiting) instead of
+    // enqueuing a duplicate. A queued one will read the timeline just saved.
+    const active = await activeRenderFor(props.projectId)
+    const job = active ?? await startRender(props.projectId)
+    // A running render already read the timeline: known only if every save since it was enqueued matched.
+    if (!active || active.status === 'queued') renderFingerprints.set(job.id, fingerprint)
+    renderFingerprint.value = renderFingerprints.get(job.id) ?? ''
     renderDialogOpen.value = true
     trackRender(job)
   } catch (cause) {

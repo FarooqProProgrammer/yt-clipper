@@ -31,6 +31,8 @@ export type ServerJob = {
   prompt: string
   error?: string | null
   result?: Record<string, unknown> | null
+  createdAt?: string | null
+  updatedAt?: string | null
 }
 
 export function formatDuration(seconds: number) {
@@ -118,6 +120,29 @@ export async function fetchJob(jobId: string): Promise<ServerJob> {
   const response = await fetch(`/api/jobs/${jobId}`)
   if (!response.ok) throw new Error('job_not_found')
   return response.json()
+}
+
+export async function fetchProjectJobs(projectId: string): Promise<ServerJob[]> {
+  const response = await fetch(`/api/projects/${projectId}/jobs`)
+  if (!response.ok) throw new Error('project_jobs_unavailable')
+  return response.json()
+}
+
+/** The newest queued/running render job, so Export can re-attach to it instead of enqueuing a duplicate. */
+export function findActiveRender(jobs: ServerJob[]): ServerJob | null {
+  let newest: ServerJob | null = null
+  let newestTime = -Infinity
+  for (const job of jobs) {
+    if (job.type !== 'render' || (job.status !== 'queued' && job.status !== 'running')) continue
+    const parsed = job.createdAt ? Date.parse(job.createdAt) : NaN
+    const time = Number.isFinite(parsed) ? parsed : -Infinity
+    // Strictly newer only: ties (including missing timestamps) keep the server's newest-first order.
+    if (!newest || time > newestTime) {
+      newest = job
+      newestTime = time
+    }
+  }
+  return newest
 }
 
 export type AssetResult = {

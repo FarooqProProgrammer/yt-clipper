@@ -1,5 +1,57 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiOfflineError, formatDuration, projectStatusLabel, startRender } from './api'
+import { ApiOfflineError, fetchProjectJobs, findActiveRender, formatDuration, projectStatusLabel, startRender, type ServerJob } from './api'
+
+function job(id: string, type: string, status: string, createdAt: string | null): ServerJob {
+  return { id, projectId: 'prj_1', type, status, progress: 0, prompt: '', createdAt }
+}
+
+describe('findActiveRender', () => {
+  it('picks the newest queued or running render', () => {
+    const jobs = [
+      job('old_running', 'render', 'running', '2026-12-07T10:00:00+00:00'),
+      job('new_queued', 'render', 'queued', '2026-12-07T10:05:00+00:00'),
+      job('mid_running', 'render', 'running', '2026-12-07T10:02:00+00:00'),
+    ]
+    expect(findActiveRender(jobs)?.id).toBe('new_queued')
+  })
+
+  it('ignores other job types and finished renders', () => {
+    const jobs = [
+      job('story', 'storyboard', 'running', '2026-12-07T10:09:00+00:00'),
+      job('done', 'render', 'completed', '2026-12-07T10:08:00+00:00'),
+      job('broken', 'render', 'failed', '2026-12-07T10:07:00+00:00'),
+      job('active', 'render', 'queued', '2026-12-07T10:00:00+00:00'),
+    ]
+    expect(findActiveRender(jobs)?.id).toBe('active')
+  })
+
+  it('returns null when nothing is in flight', () => {
+    expect(findActiveRender([])).toBeNull()
+    expect(findActiveRender([job('done', 'render', 'completed', null), job('imp', 'youtube_import', 'queued', null)])).toBeNull()
+  })
+
+  it('keeps server order (newest first) when timestamps are missing', () => {
+    expect(findActiveRender([job('first', 'render', 'running', null), job('second', 'render', 'queued', null)])?.id).toBe('first')
+  })
+})
+
+describe('fetchProjectJobs', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('gets the project job list', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify([job('j1', 'render', 'queued', null)]), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(fetchProjectJobs('prj_1')).resolves.toMatchObject([{ id: 'j1' }])
+    expect(fetchMock).toHaveBeenCalledWith('/api/projects/prj_1/jobs')
+  })
+
+  it('throws when the list is unavailable', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('nope', { status: 503 })))
+    await expect(fetchProjectJobs('prj_1')).rejects.toThrow('project_jobs_unavailable')
+  })
+})
 
 describe('api helpers', () => {
   it('formats durations for cards', () => {
