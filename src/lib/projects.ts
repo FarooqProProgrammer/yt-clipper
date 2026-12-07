@@ -1,4 +1,4 @@
-export type ProjectStatus = 'Ready' | 'Processing'
+export type ProjectStatus = 'Ready' | 'Processing' | 'Failed'
 export type ProjectFilter = 'All' | ProjectStatus
 export type Project = {
   id: string

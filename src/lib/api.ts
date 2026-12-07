@@ -1,3 +1,5 @@
+import type { ProjectStatus } from './projects'
+
 export type ServerProject = {
   id: string
   title: string
@@ -37,11 +39,10 @@ export function formatDuration(seconds: number) {
   return `${String(minutes).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
 }
 
-export function projectStatusLabel(status: string) {
-  if (status === 'processing') return 'Processing'
+export function projectStatusLabel(status: string): ProjectStatus {
   if (status === 'ready') return 'Ready'
   if (status === 'failed') return 'Failed'
-  return status
+  return 'Processing'
 }
 
 export async function fetchProjects(): Promise<ServerProject[]> {

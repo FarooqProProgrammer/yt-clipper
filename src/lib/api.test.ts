@@ -11,6 +11,11 @@ describe('api helpers', () => {
     expect(projectStatusLabel('processing')).toBe('Processing')
     expect(projectStatusLabel('ready')).toBe('Ready')
   })
+
+  it('labels failed projects and treats unknown statuses as processing', () => {
+    expect(projectStatusLabel('failed')).toBe('Failed')
+    expect(projectStatusLabel('queued')).toBe('Processing')
+  })
 })
 
 describe('startRender', () => {

@@ -18,7 +18,7 @@ import {
 } from './lib/api'
 import { pollJob, type PollController } from './lib/jobPoller'
 import { mapServerProject } from './lib/mappers'
-import { createProject, filterProjects, getYouTubeVideoId, type Project, type ProjectFilter } from './lib/projects'
+import { createProject, filterProjects, getYouTubeVideoId, type Project, type ProjectFilter, type ProjectStatus } from './lib/projects'
 
 const photos = {
   podcast: 'https://images.unsplash.com/photo-1590602847861-f357a9332bbc?w=900&q=85',
@@ -65,6 +65,12 @@ let toastTimer: ReturnType<typeof setTimeout> | undefined
 const displayedProjects = computed(() => filterProjects(projects.value, query.value, filter.value))
 const featured = computed(() => projects.value.slice(0, 2))
 const readyCount = computed(() => projects.value.filter((project) => project.status === 'Ready').length)
+
+function statusText(status: ProjectStatus) {
+  if (status === 'Ready') return 'Ready to edit'
+  if (status === 'Failed') return 'Processing failed'
+  return 'Generating clips'
+}
 
 function notify(message: string) {
   toast.value = message
@@ -284,7 +290,7 @@ onBeforeUnmount(() => {
           <div class="featured-grid">
             <button v-for="project in featured" :key="project.id" class="featured-card" type="button" @click="openProject(project)">
               <div class="featured-image"><img :src="project.image" :alt="project.title" /><span class="featured-play"><Play :size="12" fill="currentColor" /></span></div>
-              <div class="featured-info"><span class="status" :class="project.status.toLowerCase()"><span class="status-dot" /> {{ project.status === 'Ready' ? 'Ready to edit' : 'Generating clips' }}</span><h3>{{ project.title }}</h3><p>{{ project.source }} · {{ project.duration }}</p><template v-if="project.status === 'Processing'"><div class="progress-caption"><span>Analyzing moments</span><span>…</span></div><div class="progress-track"><span /></div></template><div v-else class="progress-caption"><span>{{ project.clips }} clips found</span><ArrowRight :size="15" /></div></div>
+              <div class="featured-info"><span class="status" :class="project.status.toLowerCase()"><span class="status-dot" /> {{ statusText(project.status) }}</span><h3>{{ project.title }}</h3><p>{{ project.source }} · {{ project.duration }}</p><template v-if="project.status === 'Processing'"><div class="progress-caption"><span>Analyzing moments</span><span>…</span></div><div class="progress-track"><span /></div></template><div v-else class="progress-caption"><span>{{ project.clips }} clips found</span><ArrowRight :size="15" /></div></div>
             </button>
           </div>
         </section>
@@ -293,7 +299,7 @@ onBeforeUnmount(() => {
           <div class="section-head"><div><h2 id="projects-heading">Your projects <span style="color:#686970;font-weight:600;font-size:13px;margin-left:5px">{{ projects.length }}</span></h2><p class="section-subtitle">All your videos, all in one place.</p></div><UiButton size="sm" type="button" @click="focusImport"><Plus :size="14" /> New project</UiButton></div>
           <div class="section-toolbar"><div class="filters" aria-label="Filter projects"><button v-for="option in ['All', 'Ready', 'Processing'] as ProjectFilter[]" :key="option" type="button" class="filter-button" :class="{ selected: filter === option }" :aria-pressed="filter === option" @click="filter = option">{{ option }} <span v-if="option === 'Ready'" style="opacity:.6;margin-left:2px">{{ readyCount }}</span></button></div><div class="toolbar-right"><label class="search-box"><Search :size="15" /><input v-model="query" type="search" placeholder="Search projects" aria-label="Search projects" /></label><div class="view-toggle" aria-label="Project view"><button type="button" :class="{ on: view === 'grid' }" aria-label="Grid view" :aria-pressed="view === 'grid'" @click="view = 'grid'"><Grid2X2 :size="14" /></button><button type="button" :class="{ on: view === 'list' }" aria-label="List view" :aria-pressed="view === 'list'" @click="view = 'list'"><List :size="15" /></button></div></div></div>
           <div v-if="displayedProjects.length" :class="view === 'grid' ? 'project-grid' : 'project-list'">
-            <button v-for="project in displayedProjects" :key="project.id" class="project-card" type="button" @click="openProject(project)"><div class="thumb"><img :src="project.image" :alt="project.title" loading="lazy" /><span class="duration">{{ project.duration }}</span></div><div class="card-body"><div class="card-category">{{ project.category }}</div><h3 class="card-title">{{ project.title }}</h3><div class="card-foot"><span>{{ project.date }}</span><span :class="{ 'ready-count': project.status === 'Ready' }"><Scissors v-if="project.status === 'Ready'" :size="12" /><Clock3 v-else :size="12" /> {{ project.status === 'Ready' ? `${project.clips} clips` : 'Processing' }}</span></div></div></button>
+            <button v-for="project in displayedProjects" :key="project.id" class="project-card" type="button" @click="openProject(project)"><div class="thumb"><img :src="project.image" :alt="project.title" loading="lazy" /><span class="duration">{{ project.duration }}</span></div><div class="card-body"><div class="card-category">{{ project.category }}</div><h3 class="card-title">{{ project.title }}</h3><div class="card-foot"><span>{{ project.date }}</span><span :class="{ 'ready-count': project.status === 'Ready' }"><Scissors v-if="project.status === 'Ready'" :size="12" /><Clock3 v-else :size="12" /> {{ project.status === 'Ready' ? `${project.clips} clips` : project.status }}</span></div></div></button>
           </div>
           <div v-else class="empty-state"><Search :size="23" /><h3>No projects found</h3><p>Try another search or switch filters.</p></div>
         </section>
@@ -301,7 +307,7 @@ onBeforeUnmount(() => {
       </div>
     </main>
 
-    <div v-if="selectedProject" class="modal-backdrop" @click.self="selectedProject = null"><section class="detail-modal" role="dialog" aria-modal="true" :aria-label="selectedProject.title"><div class="modal-image"><img :src="selectedProject.image" :alt="selectedProject.title" /><button class="modal-close" type="button" aria-label="Close project details" @click="selectedProject = null"><X :size="16" /></button></div><div class="modal-content"><span class="status" :class="selectedProject.status.toLowerCase()"><span class="status-dot" /> {{ selectedProject.status === 'Ready' ? 'Ready to edit' : 'Generating clips' }}</span><h2>{{ selectedProject.title }}</h2><p>{{ selectedProject.category }} · {{ selectedProject.source }} · {{ selectedProject.date }}</p><div class="modal-meta"><span><Video :size="15" /> {{ selectedProject.duration }} video</span><span><Scissors :size="15" /> {{ selectedProject.clips }} clips found</span></div><div class="modal-actions"><button type="button" @click="openEditor(selectedProject)">Open editor <ArrowRight :size="13" style="display:inline;vertical-align:-2px;margin-left:4px" /></button><button class="secondary" type="button" @click="selectedProject = null">Close</button></div></div></section></div>
+    <div v-if="selectedProject" class="modal-backdrop" @click.self="selectedProject = null"><section class="detail-modal" role="dialog" aria-modal="true" :aria-label="selectedProject.title"><div class="modal-image"><img :src="selectedProject.image" :alt="selectedProject.title" /><button class="modal-close" type="button" aria-label="Close project details" @click="selectedProject = null"><X :size="16" /></button></div><div class="modal-content"><span class="status" :class="selectedProject.status.toLowerCase()"><span class="status-dot" /> {{ statusText(selectedProject.status) }}</span><h2>{{ selectedProject.title }}</h2><p>{{ selectedProject.category }} · {{ selectedProject.source }} · {{ selectedProject.date }}</p><div class="modal-meta"><span><Video :size="15" /> {{ selectedProject.duration }} video</span><span><Scissors :size="15" /> {{ selectedProject.clips }} clips found</span></div><div class="modal-actions"><button type="button" @click="openEditor(selectedProject)">Open editor <ArrowRight :size="13" style="display:inline;vertical-align:-2px;margin-left:4px" /></button><button class="secondary" type="button" @click="selectedProject = null">Close</button></div></div></section></div>
     <div v-if="toast" class="toast" role="status">{{ toast }}</div>
   </div>
 </template>

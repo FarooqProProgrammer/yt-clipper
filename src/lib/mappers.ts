@@ -1,6 +1,6 @@
 import { formatDuration, projectStatusLabel, type ServerProject } from './api'
 import { getYouTubeVideoId, type Project, type ProjectStatus } from './projects'
-import type { AgentOverlay } from './agentPlan'
+import type { AgentOverlay, OverlayPosition } from './agentPlan'
 import type { Segment } from './timeline'
 
 type EditorCaption = {
@@ -23,6 +23,16 @@ function asRatio(value: unknown): Ratio {
   return typeof value === 'string' && ratioSet.has(value as Ratio) ? (value as Ratio) : '16:9'
 }
 
+const overlayPositions: readonly OverlayPosition[] = ['center', 'top-left', 'top-right', 'bottom-left', 'bottom-right']
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function asOverlayPosition(value: unknown): OverlayPosition {
+  return overlayPositions.find((position) => position === value) ?? 'center'
+}
+
 function formatProjectDate(value: string | null | undefined) {
   if (!value) return 'Just now'
   const timestamp = Date.parse(value)
@@ -37,7 +47,7 @@ function formatProjectDate(value: string | null | undefined) {
 
 export function mapServerProject(server: ServerProject): Project {
   const youtubeId = server.sourceUrl ? getYouTubeVideoId(server.sourceUrl) : null
-  const status = projectStatusLabel(server.status) as ProjectStatus
+  const status: ProjectStatus = projectStatusLabel(server.status)
   const source =
     server.sourceType === 'youtube'
       ? 'YouTube'
@@ -51,7 +61,7 @@ export function mapServerProject(server: ServerProject): Project {
     date: formatProjectDate(server.updatedAt ?? server.createdAt),
     duration: server.durationSec > 0 ? formatDuration(server.durationSec) : '—',
     clips: server.clips?.length ?? 0,
-    status: status === 'Failed' ? 'Processing' : status,
+    status,
     image:
       server.posterUrl
       || (youtubeId ? `https://i.ytimg.com/vi/${youtubeId}/hqdefault.jpg` : fallbackImage),
@@ -80,7 +90,7 @@ export function parseEditorTimeline(project: ServerProject) {
     : []
 
   const captions = Array.isArray(raw.captions)
-    ? (raw.captions as EditorCaption[]).map((caption) => ({
+    ? raw.captions.filter(isRecord).map((caption): EditorCaption => ({
         id: String(caption.id || crypto.randomUUID()),
         text: String(caption.text || ''),
         start: Number(caption.start) || 0,
@@ -92,15 +102,21 @@ export function parseEditorTimeline(project: ServerProject) {
     : []
 
   const overlays = Array.isArray(raw.overlays)
-    ? (raw.overlays as AgentOverlay[]).map((overlay) => ({
-        ...overlay,
-        id: String(overlay.id || crypto.randomUUID()),
-        kind: overlay.kind === 'video' ? 'video' : 'image',
-        label: String(overlay.label || 'Overlay'),
-        url: String(overlay.url || ''),
-        start: Number(overlay.start) || 0,
-        end: Number(overlay.end) || 0,
-      })).filter((overlay) => overlay.url && overlay.end > overlay.start)
+    ? raw.overlays.filter(isRecord).flatMap((overlay): AgentOverlay[] => {
+        // Unknown kinds can't be previewed or exported, so drop them instead of guessing.
+        if (overlay.kind !== 'image' && overlay.kind !== 'video') return []
+        const parsed: AgentOverlay = {
+          id: String(overlay.id || crypto.randomUUID()),
+          kind: overlay.kind,
+          label: String(overlay.label || 'Overlay'),
+          url: String(overlay.url || ''),
+          start: Number(overlay.start) || 0,
+          end: Number(overlay.end) || 0,
+          position: asOverlayPosition(overlay.position),
+        }
+        if (typeof overlay.attribution === 'string') parsed.attribution = overlay.attribution
+        return parsed.url && parsed.end > parsed.start ? [parsed] : []
+      })
     : []
 
   const audio = (raw.audio ?? {}) as Record<string, unknown>
