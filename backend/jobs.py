@@ -1,8 +1,9 @@
-"""Background jobs for storyboard generation and YouTube import."""
+"""Background jobs for storyboard generation, YouTube import, and MP4 rendering."""
 
 from __future__ import annotations
 
 import json
+import math
 import secrets
 import shutil
 import subprocess
@@ -16,6 +17,7 @@ from pydantic import BaseModel, Field
 from db import connect
 from job_queue import run_worker
 from projects import ProjectCreate, ProjectUpdate, create_project, get_project, replace_clips, update_project
+from render import DEFAULT_ASPECT, RenderError, normalize_segments, render_project
 from settings import resolve_settings
 from storyboard import AIError, MediaError, create_storyboard, probe_video
 
@@ -108,6 +110,24 @@ def enqueue_storyboard(project_id: str, payload: StoryboardJobCreate) -> dict:
         raise HTTPException(422, detail="Project has no media to analyze")
     update_project(project_id, ProjectUpdate(status="processing"))
     return create_job(project_id, "storyboard", payload.prompt.strip())
+
+
+def _render_duration_limit(project: dict) -> float:
+    duration = float(project.get("durationSec") or 0)
+    return duration if duration > 0 else math.inf
+
+
+def enqueue_render(project_id: str) -> dict:
+    """Queue an MP4 export. Leaves project status alone so editing stays possible during export."""
+    project = get_project(project_id)
+    if not project.get("mediaUrl"):
+        raise HTTPException(422, detail="Project has no media to render")
+    timeline = project.get("timeline") or {}
+    try:
+        normalize_segments(timeline.get("segments") or [], _render_duration_limit(project))
+    except RenderError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+    return create_job(project_id, "render", "")
 
 
 def import_youtube(payload: YoutubeImportCreate) -> dict:
@@ -226,6 +246,36 @@ def _run_youtube_import(job: dict) -> None:
         create_job(job["projectId"], "storyboard", str(follow_prompt or "Create a concise highlight storyboard"))
 
 
+def _run_render(job: dict) -> None:
+    project = get_project(job["projectId"])
+    media_name = (project.get("mediaUrl") or "").replace("/media/", "", 1)
+    source = MEDIA_ROOT / media_name
+    if not media_name or not source.is_file():
+        raise MediaError("Project media file is missing")
+    _set_job(job["id"], status="running", progress=5)
+    duration, has_audio = probe_video(source)
+    timeline = project.get("timeline") or {}
+    aspect_ratio = timeline.get("aspectRatio") or project.get("aspectRatio") or DEFAULT_ASPECT
+    timeline = {**timeline, "aspectRatio": aspect_ratio}
+    output_duration = sum(end - start for start, end in normalize_segments(timeline.get("segments") or [], duration))
+    output = MEDIA_ROOT / project["id"] / "renders" / f"{job['id']}.mp4"
+    last_progress = [None]
+
+    def on_progress(fraction: float) -> None:
+        value = int(10 + 85 * min(1.0, max(0.0, fraction)))
+        if value != last_progress[0]:  # FFmpeg reports many times a second; write only on change
+            last_progress[0] = value
+            _set_job(job["id"], progress=value)
+
+    warnings = render_project(source, timeline, duration, has_audio, output, on_progress)
+    _set_job(job["id"], status="completed", progress=100, error=None, result={
+        "outputUrl": f"/media/{project['id']}/renders/{job['id']}.mp4",
+        "durationSec": round(output_duration, 3),
+        "aspectRatio": aspect_ratio,
+        "warnings": list(warnings),
+    })
+
+
 def process_job(job_id: str) -> None:
     job = get_job(job_id)
     try:
@@ -233,9 +283,11 @@ def process_job(job_id: str) -> None:
             _run_storyboard(job)
         elif job["type"] == "youtube_import":
             _run_youtube_import(job)
+        elif job["type"] == "render":
+            _run_render(job)
         else:
             _set_job(job_id, status="failed", error=f"Unknown job type: {job['type']}")
-    except (AIError, MediaError, HTTPException) as exc:
+    except (AIError, MediaError, RenderError, HTTPException) as exc:
         message = str(exc.detail if isinstance(exc, HTTPException) else exc)
         if isinstance(exc, HTTPException) and isinstance(exc.detail, dict):
             message = str(exc.detail.get("message") or exc.detail)

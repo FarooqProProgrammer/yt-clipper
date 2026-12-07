@@ -22,6 +22,22 @@ Apply the root Prisma migration before configuring `DATABASE_URL`. The Python ru
 
 Bind only to `127.0.0.1`; CORS defaults to local Vite origins on port 5173 (`STORYBOARD_CORS_ORIGINS` overrides it). The settings routes have no authentication: local access and the configured CORS are the trust boundary, so do not expose this server through a public reverse proxy. CORS alone does not protect the API from non-browser clients.
 
+## Background jobs and worker
+
+Storyboard, YouTube import and render jobs are stored in the PostgreSQL `jobs` table and processed by a worker that claims queued rows (`FOR UPDATE SKIP LOCKED`), heartbeats while running, and requeues a running job whose lock is older than 15 minutes (failing it after 3 attempts). By default the API starts an in-process worker (`CLIPCRAFT_EMBEDDED_WORKER=1`). To run jobs in a separate process instead, start the API with `$env:CLIPCRAFT_EMBEDDED_WORKER = "0"` and, from `backend` with the same `DATABASE_URL`, run:
+
+```powershell
+python worker.py
+```
+
+Poll a job with `GET /api/jobs/{jobId}` or list a project's jobs with `GET /api/projects/{projectId}/jobs`.
+
+## Rendering to MP4
+
+`POST /api/projects/{projectId}/render` (no body) queues a `render` job for the project's saved timeline and returns the job (`type: "render"`, `status: "queued"`). It returns 422 `Project has no media to render` when the project has no media and 422 `Timeline has no segments to render` when the timeline has no usable segments. Rendering does not change the project status, so editing remains possible during export.
+
+The worker renders with FFmpeg (1920×1080, 1080×1920, 1080×1080 or 1080×1350 by aspect ratio; H.264 + AAC, 30 fps, captions burned in). Progress runs 5 → 10–95 → 100. On completion, `result` is `{ "outputUrl": "/media/<projectId>/renders/<jobId>.mp4", "durationSec": 12.4, "aspectRatio": "9:16", "warnings": [] }`. The file is written to `backend/media/<projectId>/renders/<jobId>.mp4` (built in a temp folder beside it, then renamed, so the public URL never serves a partial file). Image overlays are not rendered yet; when the timeline has any, `warnings` contains `"overlays_skipped"`. FFmpeg errors mark the job `failed` with the error message.
+
 ## Request and response
 
 `POST http://localhost:8000/api/storyboard` with multipart fields `video` (MP4, MOV, WebM, MKV or AVI) and `prompt` (1–2000 characters). Example:

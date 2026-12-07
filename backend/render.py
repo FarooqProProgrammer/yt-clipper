@@ -1,8 +1,8 @@
 """Render an editor timeline to MP4 with FFmpeg, burning captions in via an ASS subtitle file."""
 
 import math
+import os
 import re
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -168,7 +168,11 @@ def render_project(source: Path, timeline: dict, duration: float, has_audio: boo
     width, height = OUTPUT_SIZES.get(timeline.get("aspectRatio") or DEFAULT_ASPECT, OUTPUT_SIZES[DEFAULT_ASPECT])
     warnings = ["overlays_skipped"] if timeline.get("overlays") else []
 
-    with tempfile.TemporaryDirectory(prefix="clipcraft-render-") as temp:
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # Work beside the output so the final move is a same-drive rename: /media is served statically and a
+    # cross-drive move would expose a partially written MP4 at its public URL.
+    with tempfile.TemporaryDirectory(prefix="clipcraft-render-", dir=output.parent, ignore_cleanup_errors=True) as temp:
         workdir = Path(temp)
         subtitles = None
         captions = timeline.get("captions") or []
@@ -180,9 +184,7 @@ def render_project(source: Path, timeline: dict, duration: float, has_audio: boo
         rendered = workdir / OUTPUT_NAME
         if not rendered.is_file() or not rendered.stat().st_size:
             raise RenderError("Render produced no output")
-        output = Path(output)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(rendered), str(output))
+        os.replace(rendered, output)
     return warnings
 
 

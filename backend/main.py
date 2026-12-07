@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from jobs import (
     StoryboardJobCreate,
     YoutubeImportCreate,
+    enqueue_render,
     enqueue_storyboard,
     ensure_worker,
     get_job,
@@ -161,6 +162,11 @@ async def api_upload_project(
 @app.post("/api/projects/{project_id}/storyboard")
 def api_enqueue_storyboard(project_id: str, payload: StoryboardJobCreate) -> dict:
     return enqueue_storyboard(project_id, payload)
+
+
+@app.post("/api/projects/{project_id}/render")
+def api_enqueue_render(project_id: str) -> dict:
+    return enqueue_render(project_id)
 
 
 @app.post("/api/projects/import-youtube")

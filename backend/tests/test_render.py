@@ -95,6 +95,8 @@ def test_render_project_produces_mp4(tmp_path):
     output = tmp_path / "out" / "render.mp4"
     warnings = render_project(source, timeline, 4.0, True, output, progress.append)
     assert output.is_file()
+    # Work dir lives beside the output (same-drive atomic rename) and is cleaned up afterwards.
+    assert [path.name for path in output.parent.iterdir()] == ["render.mp4"]
     duration, has_audio = probe_video(output)
     assert abs(duration - 2.0) <= 0.15 and has_audio
     assert progress and max(progress) >= 0.9
