@@ -61,6 +61,14 @@ What the user said: they want "a list of ideas, viral trends about a social nich
 - `research_videos(id, run_id, url, title, channel, views, age_hours, duration_sec, is_short, thumbnail_url, query, hook_json)`
 - `research_ideas(id, run_id, rank, title, hook, trend, why_now, format, target_length_sec, score, evidence_urls_json, starred)`
 
+## Decisions after builder review *(all assistant's calls; user said "proceed to add all")*
+
+1. **Jobs without a project.** `jobs.project_id` becomes nullable (migration). `create_job` accepts `project_id=None`; stale recovery, `_reset_project_status` and `_public_job` are null-safe (`projectId: null`). Research jobs carry their run id in `prompt`/`result`, and `research_runs.job_id` points back. Existing project-scoped behaviour is unchanged.
+2. **Too few valid ideas.** Validation drops only the evidence URLs not collected in this run; an idea is kept if ≥ 1 valid evidence URL remains. If fewer than 8 ideas survive, the AI gets **one** repair prompt listing the valid URLs. After that, ≥ 3 ideas → run `completed` with `stats.note = "Only N ideas had real evidence"`; < 3 → run `failed` with "Not enough evidence-backed ideas — try a broader niche".
+3. **Caps and retries.** Caps are per run. Research jobs are **not retried**: stale recovery and worker release mark a `research` job `failed` with "Research was interrupted — start a new run" (and the run row likewise) instead of requeueing. Page-load/download counters live in `research_runs.stats_json`.
+4. **Sharing the worker.** Research shares the FIFO queue with renders (a render may wait a few minutes; documented). "One run at a time" is **system-wide** for the browser phase via a Postgres advisory lock (`pg_try_advisory_lock`); if held, the run waits (polls every 5 s, max 10 min) then fails with "Another research run is using the browser".
+5. **Hook transcript.** Use YouTube's own captions via `yt-dlp --write-auto-subs --sub-langs <region lang>,en --skip-download` (VTT, first 20 s) when available; otherwise frames only. No transcription endpoint is needed.
+
 ## Left to the builder
 
 Playwright selectors and the YouTube filter token; exact prompts; page layout and styling of the Research page; how numbers like "1.2만" are parsed (with tests); retry/back-off details inside the caps above.
