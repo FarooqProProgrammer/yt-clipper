@@ -89,6 +89,30 @@ export async function enqueueStoryboard(projectId: string, prompt: string): Prom
   return response.json()
 }
 
+/** The API could not be reached (network error or a 5xx such as the dev proxy's 502). */
+export class ApiOfflineError extends Error {
+  constructor(message = 'api_offline') {
+    super(message)
+    this.name = 'ApiOfflineError'
+  }
+}
+
+export async function startRender(projectId: string): Promise<ServerJob> {
+  let response: Response
+  try {
+    response = await fetch(`/api/projects/${projectId}/render`, { method: 'POST' })
+  } catch {
+    throw new ApiOfflineError()
+  }
+  if (!response.ok) {
+    const detail = await response.json().catch(() => null)
+    if (typeof detail?.detail === 'string') throw new Error(detail.detail)
+    if (response.status >= 500) throw new ApiOfflineError('render_enqueue_failed')
+    throw new Error('render_enqueue_failed')
+  }
+  return response.json()
+}
+
 export async function fetchJob(jobId: string): Promise<ServerJob> {
   const response = await fetch(`/api/jobs/${jobId}`)
   if (!response.ok) throw new Error('job_not_found')

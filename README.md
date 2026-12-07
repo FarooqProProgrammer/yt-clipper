@@ -58,7 +58,7 @@ Keep the generated Fernet key somewhere durable outside git. Changing it makes p
 - Review the storyboard (summary, aspect ratio, scene times, captions)
 - Click **Apply storyboard** to replace timeline cuts and text
 - Use **Inspector** for manual trim, text, ratio, and audio controls
-- Export downloads a browser-rendered WebM/MP4 while the tab stays open
+- Export saves the project and renders an MP4 on the server (FFmpeg worker); you can keep editing or close the dialog while it runs, then download from the Export button. Image overlays are not in server exports yet. Without a saved project, for local uploads, or when the API is offline, it falls back to a browser-rendered WebM/MP4 recording while the tab stays open
 
 If the Python API is offline or has no key, the agent offers a clearly labeled **local timing draft**. That draft is content-unaware and only partitions by duration.
 
