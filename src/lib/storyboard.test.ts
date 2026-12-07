@@ -12,6 +12,14 @@ describe('storyboard planning', () => {
     expect(plan.beats.map((beat) => [beat.start, beat.end])).toEqual([[0, 3], [8, 10]])
   })
 
+  it('keeps server warnings such as a missing transcript', () => {
+    const beats = [{ id: 'a', title: 'Hook', purpose: 'Open', start: 0, end: 3, caption: '' }]
+    const warned = normalizeStoryboard({ summary: 'S', aspectRatio: '9:16', beats, warnings: ['no_transcript', 7] }, 10)
+    expect(warned.warnings).toEqual(['no_transcript'])
+    expect(normalizeStoryboard({ summary: 'S', aspectRatio: '9:16', beats }, 10).warnings).toBeUndefined()
+    expect(normalizeStoryboard({ summary: 'S', aspectRatio: '9:16', beats, warnings: 'nope' }, 10).warnings).toBeUndefined()
+  })
+
   it('maps source cuts into consecutive output captions', () => {
     const edits = storyboardEdits({ summary: 'Cut', aspectRatio: '16:9', beats: [
       { id: 'one', title: 'Hook', purpose: '', start: 2, end: 4, caption: 'Hello' },

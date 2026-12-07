@@ -50,7 +50,7 @@ def test_base_url_defaults_to_openai_and_honours_env(monkeypatch):
     assert storyboard.openai_base_url() == "http://127.0.0.1:3425/v1"
 
 
-def test_storyboard_continues_without_transcript_when_transcription_fails(monkeypatch, tmp_path):
+def _stub_storyboard_media(monkeypatch, transcription_status):
     import json
 
     import storyboard
@@ -60,7 +60,7 @@ def test_storyboard_continues_without_transcript_when_transcription_fails(monkey
     monkeypatch.setattr(storyboard, "extract_audio", lambda *_: None)
 
     def fail_transcription(*_):
-        raise storyboard.AIError("AI service request failed")
+        raise storyboard.AIError("AI service request failed", status=transcription_status)
 
     def fake_post(endpoint, key, **kwargs):
         sent["endpoint"] = endpoint
@@ -69,10 +69,68 @@ def test_storyboard_continues_without_transcript_when_transcription_fails(monkey
 
     monkeypatch.setattr(storyboard, "transcribe_audio", fail_transcription)
     monkeypatch.setattr(storyboard, "_post_openai", fake_post)
+    return sent
+
+
+@pytest.mark.parametrize("status", [404, 405, 501])
+def test_storyboard_continues_without_transcript_when_transcription_fails(monkeypatch, tmp_path, status):
+    import storyboard
+
+    sent = _stub_storyboard_media(monkeypatch, status)
     result = storyboard.create_storyboard(tmp_path / "v.mp4", tmp_path, "cut it", 10, True, "k", "m")
     assert result["aspectRatio"] == "9:16"
+    assert result["warnings"] == ["no_transcript"]
     assert sent["endpoint"] == "chat/completions"
     assert sent["text"].endswith("Audio transcript (may be empty or truncated): ")
+
+
+@pytest.mark.parametrize("status", [401, 429, 500, 503, None])
+def test_storyboard_raises_when_transcription_fails_otherwise(monkeypatch, tmp_path, status):
+    import storyboard
+
+    sent = _stub_storyboard_media(monkeypatch, status)
+    with pytest.raises(storyboard.AIError):
+        storyboard.create_storyboard(tmp_path / "v.mp4", tmp_path, "cut it", 10, True, "k", "m")
+    assert "endpoint" not in sent
+
+
+def test_storyboard_with_transcript_has_no_warnings(monkeypatch, tmp_path):
+    import storyboard
+
+    _stub_storyboard_media(monkeypatch, 404)
+    monkeypatch.setattr(storyboard, "transcribe_audio", lambda *_: "hello")
+    result = storyboard.create_storyboard(tmp_path / "v.mp4", tmp_path, "cut it", 10, True, "k", "m")
+    assert not result.get("warnings")
+
+
+@pytest.mark.parametrize("status", [404, 429])
+def test_post_openai_carries_http_status(monkeypatch, status):
+    import httpx
+
+    import storyboard
+
+    real_client = httpx.Client
+    transport = httpx.MockTransport(lambda request: httpx.Response(status, json={}))
+    monkeypatch.setattr(storyboard.httpx, "Client", lambda **kw: real_client(transport=transport))
+    with pytest.raises(storyboard.AIError) as info:
+        storyboard._post_openai("audio/transcriptions", "k", data={})
+    assert info.value.status == status
+    assert str(info.value) == "AI service request failed"
+
+
+def test_post_openai_network_error_has_no_status(monkeypatch):
+    import httpx
+
+    import storyboard
+
+    def boom(request):
+        raise httpx.ConnectError("down")
+
+    real_client = httpx.Client
+    monkeypatch.setattr(storyboard.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(boom)))
+    with pytest.raises(storyboard.AIError) as info:
+        storyboard._post_openai("audio/transcriptions", "k", data={})
+    assert info.value.status is None
 
 
 def test_missing_key_returns_configuration_error(monkeypatch):

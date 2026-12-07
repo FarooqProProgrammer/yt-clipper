@@ -29,7 +29,13 @@ class MediaError(Exception):
 
 
 class AIError(Exception):
-    pass
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status  # HTTP status from the AI service, when it answered with an error
+
+
+# The gateway has no transcription endpoint at all: build the storyboard from frames only.
+TRANSCRIPTION_MISSING_STATUSES = {404, 405, 501}
 
 
 def _run(command: list[str], timeout: int = 60) -> bytes:
@@ -125,6 +131,8 @@ def _post_openai(endpoint: str, key: str, **kwargs) -> dict:
             response = client.post(f"{openai_base_url()}/{endpoint}", headers={"Authorization": f"Bearer {key}"}, **kwargs)
             response.raise_for_status()
             return response.json()
+    except httpx.HTTPStatusError as exc:
+        raise AIError("AI service request failed", status=exc.response.status_code) from exc
     except (httpx.HTTPError, ValueError) as exc:
         raise AIError("AI service request failed") from exc
 
@@ -142,15 +150,21 @@ def transcribe_audio(audio: Path, key: str) -> str:
 def create_storyboard(path: Path, directory: Path, prompt: str, duration: float, has_audio: bool, key: str, model: str) -> dict:
     frames = extract_frames(path, directory, duration)
     transcript = ""
+    warnings: list[str] = []
     if has_audio:
         audio = directory / "audio.mp3"
         extract_audio(path, audio)
         try:
             transcript = transcribe_audio(audio, key)
-        except AIError:
-            # Some OpenAI-compatible gateways have no audio endpoint; frames alone still give a usable storyboard.
-            logger.warning("Transcription unavailable at %s; continuing without transcript", openai_base_url())
+        except AIError as exc:
+            # Only a gateway without an audio endpoint falls back to frames; auth, rate-limit,
+            # server and network errors must fail the job instead of silently dropping audio.
+            if exc.status not in TRANSCRIPTION_MISSING_STATUSES:
+                raise
+            logger.warning("Transcription unavailable at %s (HTTP %s); continuing without transcript",
+                           openai_base_url(), exc.status)
             transcript = ""
+            warnings.append("no_transcript")
     content: list[dict] = [{"type": "text", "text": (
         f"User's edit request: {prompt}\nSource duration: {duration:.3f} seconds. "
         f"Sample frames below are at these source timestamps: "
@@ -179,6 +193,9 @@ def create_storyboard(path: Path, directory: Path, prompt: str, duration: float,
     })
     try:
         answer = result["choices"][0]["message"]["content"]
-        return validate_storyboard(json.loads(answer), duration)
+        storyboard = validate_storyboard(json.loads(answer), duration)
     except (KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise AIError("AI returned an invalid storyboard") from exc
+    if warnings:
+        storyboard["warnings"] = warnings
+    return storyboard

@@ -2,7 +2,8 @@ import type { Segment } from './timeline'
 
 export type Ratio = '16:9' | '9:16' | '1:1' | '4:5'
 export type StoryBeat = { id: string; title: string; purpose: string; start: number; end: number; caption: string }
-export type Storyboard = { summary: string; aspectRatio: Ratio; beats: StoryBeat[] }
+// `warnings` comes from the server, e.g. 'no_transcript' when the storyboard was built from frames only.
+export type Storyboard = { summary: string; aspectRatio: Ratio; beats: StoryBeat[]; warnings?: string[] }
 export type StoryboardEdits = { segments: Segment[]; captions: { text: string; start: number; end: number }[] }
 
 const ratios: Ratio[] = ['16:9', '9:16', '1:1', '4:5']
@@ -27,10 +28,12 @@ export function normalizeStoryboard(value: unknown, sourceDuration: number): Sto
     }]
   })
   if (!validBeats.length) throw new Error('No usable scenes were found in the storyboard')
+  const warnings = Array.isArray(raw.warnings) ? raw.warnings.filter((item): item is string => typeof item === 'string') : []
   return {
     summary: typeof raw.summary === 'string' ? raw.summary.slice(0, 400) : 'Video edit plan',
     aspectRatio: ratios.includes(raw.aspectRatio as Ratio) ? raw.aspectRatio as Ratio : '16:9',
     beats: validBeats,
+    ...(warnings.length ? { warnings } : {}),
   }
 }
 

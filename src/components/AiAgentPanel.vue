@@ -131,6 +131,7 @@ function applyPlan() {
         <div class="agent-response">
           <div class="agent-response-heading"><span class="agent-mini-icon"><Sparkles :size="13" /></span><strong>{{ planMode === 'ai' ? 'Your edit plan' : 'Local timing draft' }}</strong><span class="agent-tag" :class="planMode">{{ planMode === 'ai' ? 'AI' : 'DRAFT' }}</span></div>
           <p>{{ plan.summary }}</p>
+          <p v-if="plan.warnings?.includes('no_transcript')" class="agent-warning" role="note">No audio transcript — storyboard is based on frames only.</p>
           <div class="agent-summary"><span><Clock3 :size="12" /> {{ formatTime(totalPlanTime) }}</span><span>{{ plan.aspectRatio }}</span><span>{{ plan.beats.length }} scenes</span><span v-if="plan.overlays.length"><Image :size="12" /> {{ plan.overlays.length }} overlays</span><span>{{ plan.muted ? 'Muted' : `${plan.volume}% vol` }}</span></div>
         </div>
         <div class="agent-scenes">

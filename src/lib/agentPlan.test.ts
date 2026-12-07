@@ -31,6 +31,14 @@ describe('agent edit plan', () => {
     expect(result.overlays[0]).toMatchObject({ label: 'Sky', start: 0.5, end: 2, position: 'top-right' })
   })
 
+  it('carries the no-transcript warning through to the agent plan', () => {
+    const plan = normalizeAgentPlan({
+      summary: 'Frames only', aspectRatio: '16:9', warnings: ['no_transcript'],
+      beats: [{ id: 'a', title: 'A', purpose: 'p', start: 0, end: 2, caption: '' }],
+    }, 10)
+    expect(plan.warnings).toEqual(['no_transcript'])
+  })
+
   it('rejects overlays that sit outside the resulting output timeline', () => {
     expect(() => normalizeAgentPlan({
       summary: 'Bad overlay',
