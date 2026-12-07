@@ -196,14 +196,22 @@ function currentSavePayload() {
   })
 }
 
-async function saveCurrentProject() {
+type SaveOutcome = { ok: true } | { ok: false; reason: string }
+
+function saveFailureReason(cause: unknown): string {
+  if (cause instanceof TypeError) return 'the server could not be reached'
+  if (cause instanceof Error && cause.message === 'project_save_failed') return 'the server rejected the save'
+  return cause instanceof Error && cause.message ? cause.message : 'unknown error'
+}
+
+async function saveCurrentProject(): Promise<SaveOutcome> {
   if (!props.projectId) {
     notify('Open a saved project or import one to persist edits.')
-    return false
+    return { ok: false, reason: 'no saved project' }
   }
   if (!segments.value.length) {
     notify('Add at least one clip before saving.')
-    return false
+    return { ok: false, reason: 'no clips on the timeline' }
   }
   saving.value = true
   try {
@@ -216,10 +224,11 @@ async function saveCurrentProject() {
     saveLabel.value = 'Saved just now'
     emit('saved', saved)
     notify('Project saved.')
-    return true
+    return { ok: true }
   } catch (cause) {
-    notify(cause instanceof Error ? cause.message : 'Could not save project.')
-    return false
+    const reason = saveFailureReason(cause)
+    notify(`Could not save project: ${reason}.`)
+    return { ok: false, reason }
   } finally {
     saving.value = false
   }
@@ -550,8 +559,8 @@ async function exportVideo() {
     const fingerprint = currentFingerprint.value
     const saved = await saveCurrentProject()
     if (disposed) return
-    if (!saved) {
-      notify('Could not save the project, so exporting in the browser instead.')
+    if (!saved.ok) {
+      notify(`Could not save the project (${saved.reason}), so exporting in the browser instead.`)
       await exportInBrowser()
       return
     }
